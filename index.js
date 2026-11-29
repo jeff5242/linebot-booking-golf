@@ -24,6 +24,8 @@ const { getSettings, updateSettings } = require('./services/SystemSettings');
 const { generateTimeSlots, processWaitlist } = require('./services/BookingLogic');
 const GroupMatching = require('./services/GroupMatching');
 const CheckinBoard = require('./services/CheckinBoard');
+const BookingAmount = require('./services/BookingAmount');
+const BookingCancel = require('./services/BookingCancel');
 const ExpiryReminder = require('./services/ExpiryReminder');
 const MemberNameEdit = require('./services/MemberNameEdit');
 const OperationalCalendar = require('./services/OperationalCalendar');
@@ -767,24 +769,10 @@ app.post('/api/bookings', async (req, res) => {
     }
 
     // Calculate amount via RateManagement (best-effort, fallback to 0)
-    let amount = 0;
-    try {
-      const dayOfWeek = new Date(date).getDay();
-      const isHoliday = dayOfWeek === 0 || dayOfWeek === 6;
-      const feeResult = await RateManagement.calculateTotalFee({
-        tier: 'guest',
-        holes: Number(holes),
-        isHoliday,
-        numPlayers: Number(players_count),
-        includeCart: !!needs_cart,
-        includeCaddy: !!needs_caddie
-      });
-      if (feeResult && feeResult.totalAmount) {
-        amount = feeResult.totalAmount;
-      }
-    } catch (calcErr) {
-      console.warn('Fee calculation skipped:', calcErr.message);
-    }
+    const amount = (await BookingAmount.estimateAmount(
+      { date, holes, players_count, needs_cart, needs_caddie },
+      RateManagement.calculateTotalFee
+    )) || 0;
 
     // Insert booking
     const { data: booking, error: insertError } = await supabase
@@ -1110,6 +1098,46 @@ app.post('/api/bookings/:id/cancel', requireAuth('starter'), async (req, res) =>
   }
 });
 
+// 5.4 客人自己取消預約（LIFF「我的預約」）：取消後通知候補名單
+app.post('/api/bookings/:id/customer-cancel', async (req, res) => {
+  try {
+    const phone = BookingCancel.normalizePhone(req.body?.phone);
+    if (!phone) return res.status(400).json({ error: '請提供正確的手機號碼' });
+
+    const { data: userRows, error: uErr } = await supabase.from('users').select('id').eq('phone', phone);
+    if (uErr) throw uErr;
+    const { data: booking, error: bErr } = await supabase
+      .from('bookings').select('id, user_id, status').eq('id', req.params.id).maybeSingle();
+    if (bErr) throw bErr;
+
+    const check = BookingCancel.checkCustomerCancel(booking, (userRows || []).map(u => u.id));
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
+    if (check.alreadyCancelled) return res.json({ success: true, alreadyCancelled: true });
+
+    // 只在還沒報到、還沒取消時才改，避免和櫃台同時操作互蓋
+    const { data: updated, error } = await supabase
+      .from('bookings')
+      .update({ status: 'cancelled' })
+      .eq('id', booking.id)
+      .eq('status', booking.status)
+      .select('id');
+    if (error) throw error;
+    if (!updated || updated.length === 0) {
+      return res.status(409).json({ error: '預約狀態剛剛有變動，請重新整理後再試' });
+    }
+
+    try {
+      await processWaitlist(booking.id);
+    } catch (wlErr) {
+      console.error('Customer cancel: waitlist processing failed:', wlErr.message);
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Customer Cancel Error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // 5.5 Update Booking (Edit players_info, players_count, holes, date, time, etc.)
 app.put('/api/bookings/:id', requireAuth('starter'), async (req, res) => {
   try {
@@ -1168,13 +1196,25 @@ app.put('/api/bookings/:id', requireAuth('starter'), async (req, res) => {
       return res.status(400).json({ error: '無更新內容' });
     }
 
+    // 人數、洞數、球車、桿弟、日期有改時，重算預估金額（已付款或算不出來時保留原金額）
+    if (BookingAmount.needsRecalc(updateData)) {
+      const { data: current, error: curErr } = await supabase
+        .from('bookings')
+        .select('date, holes, players_count, needs_cart, needs_caddie, payment_status')
+        .eq('id', id)
+        .maybeSingle();
+      if (curErr) throw curErr;
+      if (!current) return res.status(404).json({ error: '找不到這筆預約' });
+      Object.assign(updateData, await BookingAmount.amountPatch(current, updateData, RateManagement.calculateTotalFee));
+    }
+
     const { error } = await supabase
       .from('bookings')
       .update(updateData)
       .eq('id', id);
 
     if (error) throw error;
-    res.json({ success: true });
+    res.json({ success: true, amount: updateData.amount });
   } catch (error) {
     console.error('Update Booking Error:', error);
     res.status(500).json({ error: error.message });
