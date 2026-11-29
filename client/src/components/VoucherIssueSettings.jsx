@@ -15,12 +15,15 @@ const cardStyle = { background: '#fff', border: '1px solid #e5e7eb', borderRadiu
 
 // 電子票券發券設定（券價 / 預設張數 / 有效年限 / 套本設定）。
 // 從「發券/用券」移到「系統參數設定」的獨立頁籤，僅具 settings 權限者可調整。
+const RENEWAL_GRACE_OPTIONS = [1, 2, 3, 6, 12];
+
 export function VoucherIssueSettings() {
     const defaults = {
         green_fee: { unit_price: 200, default_quantity: 10 },
         product: { unit_price: 100, default_quantity: 10 },
         packages: DEFAULT_PACKAGES,
         validity_years: 1,
+        renewal_grace_months: null,
     };
     const [form, setForm] = useState(defaults);
     const [loading, setLoading] = useState(true);
@@ -113,6 +116,26 @@ export function VoucherIssueSettings() {
                 <div style={fieldRow}>
                     <span style={fieldLabel}>年數</span>
                     <input type="number" min="1" max="10" value={form.validity_years} onChange={e => updateField('validity_years', parseInt(e.target.value) || 1)} style={fieldInput} />
+                </div>
+            </div>
+
+            <div style={cardStyle}>
+                <h4 style={sectionTitle}>套本續約期限</h4>
+                <div style={fieldRow}>
+                    <label htmlFor="renewal-grace-months" style={fieldLabel}>期滿後幾個月內要續約</label>
+                    <select
+                        id="renewal-grace-months"
+                        value={form.renewal_grace_months ?? ''}
+                        onChange={e => updateField('renewal_grace_months', e.target.value === '' ? null : Number(e.target.value))}
+                        style={fieldInput}
+                    >
+                        <option value="">不限</option>
+                        {RENEWAL_GRACE_OPTIONS.map(m => <option key={m} value={m}>{m} 個月</option>)}
+                    </select>
+                </div>
+                <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '6px', lineHeight: 1.6 }}>
+                    「期滿」是上次購買套本後 13 個月。選「不限」時，過期多久都可以續約，會員不會停權。
+                    選月數時，超過期限的會員會停權：只能買 B 套本加入金卡會員。
                 </div>
             </div>
 

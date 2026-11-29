@@ -46,6 +46,8 @@ const DEFAULT_ISSUE_SETTINGS = {
     { name: 'B 套本 $2,800', price: 2800, green_fee: 9, product: 10 },
   ],
   validity_years: 1,
+  // 期滿後幾個月內要續約；null＝不限（過期多久都能續約，不停權）
+  renewal_grace_months: null,
 };
 
 /** 日期字串加 N 年，回傳 YYYY-MM-DD */
@@ -133,9 +135,13 @@ async function getIssueSettings() {
 }
 
 async function updateIssueSettings(settings) {
+  const clean = {
+    ...settings,
+    renewal_grace_months: MemberTierChange.normalizeGraceMonths(settings?.renewal_grace_months),
+  };
   const { data, error } = await supabase
     .from('system_settings')
-    .upsert({ key: SETTINGS_KEY, value: settings, updated_at: new Date().toISOString() })
+    .upsert({ key: SETTINGS_KEY, value: clean, updated_at: new Date().toISOString() })
     .select()
     .single();
   if (error) throw error;
@@ -242,7 +248,11 @@ async function planTierChangeForUser(userId, packageIndex) {
   if (error) throw error;
   if (!buyer) return null;
   const lastPurchaseDate = await getLastPurchaseDate(userId);
-  return MemberTierChange.planTierChange({ packageIndex, golferType: buyer.golfer_type, lastPurchaseDate });
+  const settings = await getIssueSettings();
+  return MemberTierChange.planTierChange({
+    packageIndex, golferType: buyer.golfer_type, lastPurchaseDate,
+    graceMonths: settings?.renewal_grace_months,
+  });
 }
 
 /**
