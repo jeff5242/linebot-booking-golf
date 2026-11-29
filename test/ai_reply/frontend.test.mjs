@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {
   textToKeywords, keywordsToText, toDraftRows, toFaqItems, isFaqDirty,
-  findFaqProblem, filterHandoffs, formatTaiwanTime,
+  findFaqProblem, filterHandoffs, formatTaiwanTime, textToPhones, phonesToText, lineReplyStatus,
 } from '../../client/src/utils/aiReply.js';
 
 let passed = 0;
@@ -66,6 +66,24 @@ t('formatTaiwanTime：UTC 轉台灣時間，跨日也正確', () => {
   assert.equal(formatTaiwanTime('2026-11-29T18:30:00.000Z'), '11/30 02:30');
   assert.equal(formatTaiwanTime('不是時間'), '');
   assert.equal(formatTaiwanTime(null), '');
+});
+
+t('textToPhones：只留數字、去重複；一行一支，號碼中間的空白和橫線會去掉', () => {
+  assert.deepEqual(textToPhones('0912-345-678\n0912345678, 0987 654 321'), ['0912345678', '0987654321']);
+  assert.deepEqual(textToPhones('0912-345-678\n0987654321、0911222333'), ['0912345678', '0987654321', '0911222333']);
+  assert.deepEqual(textToPhones(''), []);
+  assert.equal(phonesToText(['0912345678', '0987654321']), '0912345678\n0987654321');
+});
+
+t('lineReplyStatus：關閉、沒金鑰、名單是空的、測試名單、所有客人', () => {
+  assert.equal(lineReplyStatus({ enabled: false }, true).tone, 'off');
+  assert.equal(lineReplyStatus(null, true).tone, 'off');
+  assert.equal(lineReplyStatus({ enabled: true, audience: 'all' }, false).tone, 'warn');
+  assert.equal(lineReplyStatus({ enabled: true, audience: 'testers', testerPhones: [] }, true).tone, 'warn');
+  const testers = lineReplyStatus({ enabled: true, audience: 'testers', testerPhones: ['1', '2'] }, true);
+  assert.equal(testers.tone, 'on'); assert.match(testers.text, /2 支手機/);
+  const all = lineReplyStatus({ enabled: true, audience: 'all' }, true);
+  assert.equal(all.tone, 'on'); assert.match(all.text, /所有客人/);
 });
 
 console.log(`\n全部通過：${passed} 項`);

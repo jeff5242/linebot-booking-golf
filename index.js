@@ -28,6 +28,8 @@ const BookingAmount = require('./services/BookingAmount');
 const BookingCancel = require('./services/BookingCancel');
 const McpServer = require('./services/McpServer');
 const AiReplyAdmin = require('./services/AiReplyAdmin');
+const LineAiReply = require('./services/LineAiReply');
+const lineReplyConfig = require('./services/ai/lineReplyConfig');
 const ExpiryReminder = require('./services/ExpiryReminder');
 const MemberNameEdit = require('./services/MemberNameEdit');
 const OperationalCalendar = require('./services/OperationalCalendar');
@@ -1040,6 +1042,29 @@ app.post('/api/ai-reply/handoffs/:id/status', requireAuth('ai_reply'), async (re
   }
 });
 
+// 後台「AI 回覆」分頁：LINE 自動回覆的開關設定
+app.get('/api/ai-reply/line-config', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    res.json({
+      config: await lineReplyConfig.getConfig(),
+      apiKeyConfigured: Boolean(process.env.ANTHROPIC_API_KEY),
+    });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.put('/api/ai-reply/line-config', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    const config = await lineReplyConfig.saveConfig(req.body?.config);
+    LineAiReply.clearConfigCache();
+    console.log(`[LineAiReply] 設定已更新 by=${req.admin?.name || '-'} enabled=${config.enabled} audience=${config.audience}`);
+    res.json({ success: true, config, apiKeyConfigured: Boolean(process.env.ANTHROPIC_API_KEY) });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
 // ── 報到看板：已出發 + 全員到齊後自動移除（CheckinBoard）──
 const CHECKIN_BOARD_PERMS = ['checkin_board', 'starter'];
 
@@ -1476,9 +1501,20 @@ async function handleEvent(event) {
     return Promise.resolve(null);
   }
 
-  // 回覆使用者訊息
+  // AI 回覆（預設關閉）。沒啟用時完全走下面原本的自動回覆。
+  // 啟用時在背景處理、不讓 webhook 等：Claude 回答要幾秒到二十幾秒。
+  if (await isLineAiActive()) {
+    replyWithAiOrDefault(event, userMessage).catch(err => console.error('[LineAiReply] 回覆失敗:', err.message));
+    return null;
+  }
+
+  return replyDefaultText(event.replyToken);
+}
+
+// 原本的自動回覆（服務人員忙線中或已下班）
+function replyDefaultText(replyToken) {
   return client.replyMessage({
-    replyToken: event.replyToken,
+    replyToken,
     messages: [
       {
         type: 'text',
@@ -1486,6 +1522,29 @@ async function handleEvent(event) {
       },
     ],
   });
+}
+
+async function isLineAiActive() {
+  try {
+    return await LineAiReply.isActive(LineAiReply.defaultDeps());
+  } catch (err) {
+    console.error('[LineAiReply] 檢查開關失敗，視為關閉:', err.message);
+    return false;
+  }
+}
+
+const LINE_LOADING_SECONDS = 30;
+
+// AI 有回答就回 AI 的文字；不在回覆對象、暫停中、超過上限或出錯時，回原本的自動回覆
+async function replyWithAiOrDefault(event, userMessage) {
+  const userId = event.source?.userId;
+  const deps = {
+    ...LineAiReply.defaultDeps(),
+    onStart: (chatId) => client.showLoadingAnimation({ chatId, loadingSeconds: LINE_LOADING_SECONDS }),
+  };
+  const result = await LineAiReply.handleText({ userId, text: userMessage }, deps);
+  if (!result.handled) return replyDefaultText(event.replyToken);
+  return client.replyMessage({ replyToken: event.replyToken, messages: [{ type: 'text', text: result.text }] });
 }
 
 // ============================================

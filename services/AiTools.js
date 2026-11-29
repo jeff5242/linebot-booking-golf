@@ -19,6 +19,7 @@ const MAX_HANDOFFS = 300;
 const MAX_WRITE_ATTEMPTS = 5;
 const MAX_SLOTS_RETURNED = 40;
 const MAX_SUMMARY_LENGTH = 500;
+const MAX_CUSTOMER_LABEL_LENGTH = 60;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 const CLOSED_STATUSES = ['closed', 'emergency_closed'];
@@ -171,7 +172,13 @@ async function handoffToStaff(args, deps) {
   const summary = String(args.summary || '').trim().slice(0, MAX_SUMMARY_LENGTH);
   if (!summary) throw new ToolError('summary 必須寫出客人的需求');
   const at = deps.now().toISOString();
-  const entry = { id: `h_${Date.parse(at).toString(36)}_${deps.randomId()}`, at, category, summary, source: deps.source || 'mcp', status: 'open' };
+  const customer = String(deps.customerLabel || '').trim().slice(0, MAX_CUSTOMER_LABEL_LENGTH);
+  const entry = {
+    id: `h_${Date.parse(at).toString(36)}_${deps.randomId()}`, at, category, summary,
+    source: deps.source || 'mcp', status: 'open',
+    // LINE 來的需求會帶客人標示（由後端填，不是 AI 填的），員工才知道要回覆誰
+    ...(customer ? { customer } : {}),
+  };
   await deps.appendHandoff(entry);
   return { recorded: true, id: entry.id, category, note: '已記錄，服務人員會處理。' };
 }

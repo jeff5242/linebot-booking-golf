@@ -171,6 +171,15 @@ await t('handoff_to_staff：記錄類別與摘要；類別不認識時歸到 oth
   assert.equal((await T.callTool('handoff_to_staff', { category: 'x', summary: 'a' }, deps)).category, 'other');
   await assert.rejects(T.callTool('handoff_to_staff', { summary: '   ' }, deps), T.ToolError);
 });
+await t('handoff_to_staff：有客人標示時一起記下（由後端提供，AI 傳的 customer 參數不採用）', async () => {
+  const deps = { ...makeDeps(), source: 'line', customerLabel: '  王小明（手機末 3 碼 678）  ' };
+  await T.callTool('handoff_to_staff', { summary: '要改名單', customer: '冒名的人' }, deps);
+  assert.equal(deps.handoffs[0].customer, '王小明（手機末 3 碼 678）');
+  assert.equal(deps.handoffs[0].source, 'line');
+  const long = { ...makeDeps(), customerLabel: '名'.repeat(200) };
+  await T.callTool('handoff_to_staff', { summary: 's' }, long);
+  assert.equal(long.handoffs[0].customer.length, 60);
+});
 await t('appendHandoffItem：新的放最前面，只留最新 300 筆，不改原本的物件', () => {
   const old = { items: Array.from({ length: 300 }, (_, i) => ({ id: `o${i}` })) };
   const next = T.appendHandoffItem(old, { id: 'new' });

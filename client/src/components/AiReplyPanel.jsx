@@ -5,8 +5,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
     CATEGORY_LABELS, SOURCE_LABELS, HANDOFF_FILTERS,
     toDraftRows, toFaqItems, isFaqDirty, findFaqProblem, filterHandoffs, formatTaiwanTime,
+    AUDIENCE_OPTIONS, textToPhones, phonesToText, lineReplyStatus,
 } from '../utils/aiReply';
-import { fetchFaq, saveFaq, fetchHandoffs, saveHandoffStatus } from '../utils/aiReplyApi';
+import { fetchFaq, saveFaq, fetchHandoffs, saveHandoffStatus, fetchLineConfig, saveLineConfig } from '../utils/aiReplyApi';
 
 const GREEN = '#1f6f52';
 const RED = '#dc2626';
@@ -20,6 +21,7 @@ const NOT_DEPLOYED_STATUS = 404;
 const SECTIONS = [
     { key: 'handoffs', label: '轉給員工的清單' },
     { key: 'faq', label: '固定答案' },
+    { key: 'line', label: 'LINE 自動回覆' },
 ];
 
 const card = { background: '#fff', border: `1px solid ${BORDER}`, borderRadius: 12, padding: 16 };
@@ -31,6 +33,12 @@ const plainBtn = { background: '#fff', color: '#374151', border: '1px solid #d1d
 let rowSeq = 0;
 const makeRowId = () => `row_${++rowSeq}`;
 const emptyRow = () => ({ rowId: makeRowId(), topic: '', keywordsText: '', answer: '' });
+
+const PAUSE_OPTIONS = [
+    { v: 0, l: '不暫停' }, { v: 30, l: '30 分鐘' }, { v: 60, l: '1 小時' },
+    { v: 180, l: '3 小時' }, { v: 480, l: '8 小時' }, { v: 1440, l: '24 小時' },
+];
+const LIMIT_OPTIONS = [5, 10, 20, 50, 100];
 
 const loadErrorText = (err) => (err.status === NOT_DEPLOYED_STATUS
     ? '後端還沒有更新到支援這個分頁的版本。請先部署後端。'
@@ -174,6 +182,7 @@ function HandoffItem({ item, busy, onToggle }) {
                     <span style={{ fontWeight: 700, color: '#374151' }}>{CATEGORY_LABELS[item.category] || CATEGORY_LABELS.other}</span>
                     <span>{formatTaiwanTime(item.at)}</span>
                     {item.source && <span>來源：{SOURCE_LABELS[item.source] || item.source}</span>}
+                    {item.customer && <span style={{ color: '#374151' }}>客人：{item.customer}</span>}
                 </div>
                 <div style={{ fontSize: 15, color: done ? MUTED : '#111827', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.6 }}>{item.summary}</div>
                 {done && (item.handledAt || item.handledBy) && (
@@ -265,6 +274,129 @@ function HandoffSection({ onCounts }) {
     );
 }
 
+// ── LINE 自動回覆設定 ──
+
+const STATUS_COLORS = {
+    off: { bg: '#f3f4f6', fg: '#374151' },
+    warn: { bg: '#fef3c7', fg: '#92400e' },
+    on: { bg: '#e7f3ee', fg: GREEN },
+};
+const settingBox = { border: `1px solid ${BORDER}`, borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 };
+const hint = { fontSize: 13, color: MUTED, lineHeight: 1.6 };
+
+function LineSection() {
+    const [cfg, setCfg] = useState(null);
+    const [saved, setSaved] = useState(null);
+    const [phonesText, setPhonesText] = useState('');
+    const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+    const [loadError, setLoadError] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [msg, setMsg] = useState({ ok: true, text: '' });
+
+    const apply = useCallback((data) => {
+        setCfg(data.config);
+        setSaved(data.config);
+        setPhonesText(phonesToText(data.config.testerPhones));
+        setApiKeyConfigured(Boolean(data.apiKeyConfigured));
+    }, []);
+
+    const load = useCallback(async () => {
+        setLoadError('');
+        try { apply(await fetchLineConfig()); } catch (err) { setLoadError(loadErrorText(err)); }
+    }, [apply]);
+
+    useEffect(() => { load(); }, [load]);
+
+    if (loadError) return <div style={card}><ErrorBox>{loadError}</ErrorBox><button type="button" onClick={load} style={{ ...plainBtn, marginTop: 10 }}>再試一次</button></div>;
+    if (!cfg) return <div style={{ ...card, color: MUTED }}>載入中…</div>;
+
+    const draft = { ...cfg, testerPhones: textToPhones(phonesText) };
+    const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+    const status = lineReplyStatus(saved, apiKeyConfigured);
+    const tone = STATUS_COLORS[status.tone];
+    const set = (field, value) => { setMsg({ ok: true, text: '' }); setCfg(c => ({ ...c, [field]: value })); };
+
+    const save = async () => {
+        setSaving(true);
+        setMsg({ ok: true, text: '' });
+        try {
+            apply(await saveLineConfig(draft));
+            setMsg({ ok: true, text: '已儲存。最晚 30 秒內套用。' });
+        } catch (err) {
+            setMsg({ ok: false, text: err.message });
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <div style={{ ...card, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={hint}>
+                開啟後，客人在 LINE 打字問空位、價格、營業時間，由 AI 直接回答。AI 回答不了的需求，會記到「轉給員工的清單」。
+                AI 不會幫客人預約、改預約或取消。
+            </div>
+
+            <div role="status" style={{ background: tone.bg, color: tone.fg, borderRadius: 8, padding: '10px 12px', fontSize: 14, fontWeight: 700 }}>
+                目前狀態：{status.text}
+            </div>
+
+            <div style={{ ...settingBox, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+                <div>
+                    <label htmlFor="line-ai-enabled" style={{ fontWeight: 700, fontSize: 15 }}>LINE 由 AI 自動回覆</label>
+                    <div style={hint}>關閉時，客人打字會收到原本的「服務人員忙線中或已下班」訊息。</div>
+                </div>
+                <button id="line-ai-enabled" type="button" role="switch" aria-checked={cfg.enabled} onClick={() => set('enabled', !cfg.enabled)}
+                    style={{ width: 48, height: 28, borderRadius: 14, border: 'none', padding: 0, background: cfg.enabled ? GREEN : '#cbd5cf', position: 'relative', cursor: 'pointer', flexShrink: 0 }}>
+                    <span style={{ position: 'absolute', top: 3, left: cfg.enabled ? 23 : 3, width: 22, height: 22, borderRadius: '50%', background: '#fff', transition: 'left .15s' }} />
+                </button>
+            </div>
+
+            <fieldset style={{ ...settingBox, margin: 0 }}>
+                <legend style={{ fontWeight: 700, fontSize: 15, padding: '0 4px' }}>回覆對象</legend>
+                {AUDIENCE_OPTIONS.map(o => (
+                    <label key={o.key} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
+                        <input type="radio" name="line-ai-audience" checked={cfg.audience === o.key} onChange={() => set('audience', o.key)}
+                            style={{ width: 18, height: 18, marginTop: 3, accentColor: GREEN }} />
+                        <span><b style={{ fontSize: 15 }}>{o.label}</b><span style={{ ...hint, display: 'block' }}>{o.hint}</span></span>
+                    </label>
+                ))}
+                {cfg.audience === 'testers' && (
+                    <div>
+                        <label htmlFor="line-ai-testers" style={fieldLabel}>測試名單（會員手機，一行一支）</label>
+                        <textarea id="line-ai-testers" value={phonesText} rows={3} placeholder="0912345678"
+                            onChange={e => { setMsg({ ok: true, text: '' }); setPhonesText(e.target.value); }} style={{ ...input, resize: 'vertical' }} />
+                        <div style={hint}>這支手機必須已經在 LINE 註冊成會員。目前 {draft.testerPhones.length} 支。</div>
+                    </div>
+                )}
+            </fieldset>
+
+            <div style={settingBox}>
+                <label htmlFor="line-ai-pause" style={{ fontWeight: 700, fontSize: 15 }}>轉給員工後，AI 暫停回覆這位客人多久</label>
+                <select id="line-ai-pause" value={cfg.pauseAfterHandoffMinutes} onChange={e => set('pauseAfterHandoffMinutes', Number(e.target.value))} style={{ ...input, maxWidth: 220, minHeight: 40 }}>
+                    {PAUSE_OPTIONS.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}
+                </select>
+                <div style={hint}>員工在 LINE 後台回覆這位客人時，AI 不會插話。暫停期間客人打字，會收到原本的自動回覆。</div>
+            </div>
+
+            <div style={settingBox}>
+                <label htmlFor="line-ai-limit" style={{ fontWeight: 700, fontSize: 15 }}>每位客人每天最多由 AI 回覆幾則</label>
+                <select id="line-ai-limit" value={cfg.dailyLimitPerUser} onChange={e => set('dailyLimitPerUser', Number(e.target.value))} style={{ ...input, maxWidth: 220, minHeight: 40 }}>
+                    {LIMIT_OPTIONS.map(v => <option key={v} value={v}>{v} 則</option>)}
+                </select>
+                <div style={hint}>超過後，當天這位客人打字會收到原本的自動回覆。</div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', borderTop: `1px solid ${BORDER}`, paddingTop: 12 }}>
+                <button type="button" onClick={save} disabled={saving || !dirty} style={{ ...primaryBtn, opacity: saving || !dirty ? 0.5 : 1, cursor: saving || !dirty ? 'default' : 'pointer' }}>
+                    {saving ? '儲存中…' : '儲存設定'}
+                </button>
+                {dirty && !msg.text && <span style={{ fontSize: 13, color: '#b45309' }}>有修改還沒儲存</span>}
+                {msg.text && <span role={msg.ok ? 'status' : 'alert'} style={{ fontSize: 14, color: msg.ok ? GREEN : RED }}>{msg.text}</span>}
+            </div>
+        </div>
+    );
+}
+
 export default function AiReplyPanel() {
     const [section, setSection] = useState('handoffs');
     const [counts, setCounts] = useState(null);
@@ -288,6 +420,7 @@ export default function AiReplyPanel() {
             {/* 兩區都保持掛載：切到另一區再切回來，沒存的固定答案不會不見 */}
             <div hidden={section !== 'handoffs'}><HandoffSection onCounts={setCounts} /></div>
             <div hidden={section !== 'faq'}><FaqSection /></div>
+            <div hidden={section !== 'line'}><LineSection /></div>
         </div>
     );
 }

@@ -153,6 +153,7 @@ function normalizeHandoff(raw) {
     category: HANDOFF_CATEGORIES.includes(raw.category) ? raw.category : 'other',
     summary: text(raw.summary),
     source: text(raw.source),
+    customer: text(raw.customer) || null,
     status: raw.status === 'done' ? 'done' : 'open',
     handledAt: raw.status === 'done' ? (text(raw.handledAt) || null) : null,
     handledBy: raw.status === 'done' ? (text(raw.handledBy) || null) : null,

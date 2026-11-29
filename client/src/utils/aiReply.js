@@ -80,3 +80,33 @@ export function formatTaiwanTime(iso) {
     const p = (n) => String(n).padStart(2, '0');
     return `${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
+
+// ── LINE 自動回覆設定 ──
+
+export const AUDIENCE_OPTIONS = [
+    { key: 'testers', label: '只回覆測試名單', hint: '只有下面名單裡的手機會收到 AI 回覆，其他客人照原本的自動回覆。' },
+    { key: 'all', label: '回覆所有客人', hint: '所有在 LINE 打字的客人都由 AI 回覆。' },
+];
+
+/** 測試名單輸入框的文字 → 手機陣列（只留數字、去重複）。一行一支，也可以用逗號或頓號分開；號碼中間的空白和橫線會去掉。 */
+export function textToPhones(text) {
+    const parts = String(text || '').split(/[,，、\n]+/).map(p => p.replace(/[^0-9]/g, '')).filter(Boolean);
+    return [...new Set(parts)];
+}
+
+export function phonesToText(phones) {
+    return (Array.isArray(phones) ? phones : []).join('\n');
+}
+
+/**
+ * 目前 LINE 自動回覆實際的狀態，給員工看的一句話。
+ * @returns {{tone: 'off'|'warn'|'on', text: string}}
+ */
+export function lineReplyStatus(config, apiKeyConfigured) {
+    if (!config?.enabled) return { tone: 'off', text: '已關閉。客人打字時，照原本的自動回覆。' };
+    if (!apiKeyConfigured) return { tone: 'warn', text: '已開啟，但系統還沒有設定 AI 金鑰，所以 AI 不會回覆。請通知系統廠商。' };
+    if (config.audience === 'all') return { tone: 'on', text: '已開啟。所有客人打字時，由 AI 回覆。' };
+    const count = Array.isArray(config.testerPhones) ? config.testerPhones.length : 0;
+    if (count === 0) return { tone: 'warn', text: '已開啟，但測試名單是空的，所以沒有人會收到 AI 回覆。' };
+    return { tone: 'on', text: `已開啟。只有測試名單的 ${count} 支手機會收到 AI 回覆。` };
+}
