@@ -5,6 +5,34 @@ import { useNavigate } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { sendLiffMessage } from '../utils/liffHelper';
 
+/**
+ * 取消預約。走後端，取消後才會通知候補名單。
+ * 後端還沒部署新版（404）時，退回原本直接改資料庫的作法，確保客人一定能取消。
+ * @returns {Promise<string|null>} 失敗時回錯誤訊息，成功回 null
+ */
+async function cancelBooking(id) {
+    const phone = localStorage.getItem('golf_user_phone');
+    const apiUrl = import.meta.env.VITE_API_URL || '';
+    try {
+        const res = await fetch(`${apiUrl}/api/bookings/${id}/customer-cancel`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone }),
+        });
+        if (res.ok) return null;
+        if (res.status !== 404) {
+            const data = await res.json().catch(() => ({}));
+            return data.error || '取消失敗，請稍後再試';
+        }
+        const data = await res.json().catch(() => null);
+        if (data?.error) return data.error; // 後端已有這個端點，只是找不到預約
+    } catch {
+        // 連不上後端：退回舊作法
+    }
+    const { error } = await supabase.from('bookings').update({ status: 'cancelled' }).eq('id', id);
+    return error ? error.message : null;
+}
+
 export function MyBookings() {
     const [bookings, setBookings] = useState([]);
     const [selectedBooking, setSelectedBooking] = useState(null);
@@ -54,7 +82,7 @@ export function MyBookings() {
     const handleCancel = async (id) => {
         if (!confirm('確定取消?')) return;
         const booking = bookings.find(b => b.id === id);
-        const { error } = await supabase.from('bookings').update({ status: 'cancelled' }).eq('id', id);
+        const error = await cancelBooking(id);
         if (!error) {
             if (booking) {
                 const dateStr = booking.date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3');
@@ -62,6 +90,8 @@ export function MyBookings() {
                 sendLiffMessage(`已取消預約 ${dateStr} ${timeStr}`);
             }
             fetchMyBookings();
+        } else {
+            alert(`取消失敗：${error}`);
         }
     };
 
