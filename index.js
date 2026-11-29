@@ -24,6 +24,7 @@ const { getSettings, updateSettings } = require('./services/SystemSettings');
 const { generateTimeSlots, processWaitlist } = require('./services/BookingLogic');
 const GroupMatching = require('./services/GroupMatching');
 const CheckinBoard = require('./services/CheckinBoard');
+const McpServer = require('./services/McpServer');
 const ExpiryReminder = require('./services/ExpiryReminder');
 const MemberNameEdit = require('./services/MemberNameEdit');
 const OperationalCalendar = require('./services/OperationalCalendar');
@@ -1000,6 +1001,11 @@ app.post('/api/group-matching-settings', requireAuth('settings'), async (req, re
     res.status(500).json({ error: error.message });
   }
 });
+
+// ── MCP 介面（給 AI 助理用的預約查詢工具）──
+// 金鑰放環境變數 MCP_API_KEY，用 Authorization: Bearer 驗證；沒設定時回 503（介面關閉）。
+app.post('/mcp', McpServer.createHandler());
+app.all('/mcp', (req, res) => res.status(405).set('Allow', 'POST').json({ error: '只支援 POST' }));
 
 // ── 報到看板：已出發 + 全員到齊後自動移除（CheckinBoard）──
 const CHECKIN_BOARD_PERMS = ['checkin_board', 'starter'];
