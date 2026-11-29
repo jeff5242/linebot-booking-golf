@@ -18,6 +18,7 @@ import { VoucherReportPanel } from '../components/VoucherReportPanel';
 import { VoucherOpsPanel } from '../components/VoucherOpsPanel';
 import { MemberNameEditModal, MemberNameEditLog } from '../components/MemberNameEdit';
 import CheckinBoard from '../components/CheckinBoard';
+import AiReplyPanel from '../components/AiReplyPanel';
 import PlayerCheckinChips from '../components/PlayerCheckinChips';
 import { fetchBoardState } from '../utils/checkinBoardApi';
 import { getAdminPermissions, getAdminInfo, adminFetch, clearAdminSession } from '../utils/adminApi';
@@ -40,6 +41,7 @@ const ALL_TABS = [
     { key: 'voucher_report', label: '📊 電子票券報表' },
     { key: 'paper_report', label: '紙券明細' },
     { key: 'voucher_ops', label: '🎟️ 發券/用券' },
+    { key: 'ai_reply', label: '🤖 AI 回覆' },
 ];
 
 // ... (DepartureList, CheckInList components remain unchanged)
@@ -2996,6 +2998,7 @@ export function AdminDashboard() {
             {activeTab === 'scan' && <QRScannerTab />}
             {activeTab === 'checkin_list' && <CheckInList bookings={bookings} selectedDate={selectedDate} />}
             {activeTab === 'checkin_board' && <CheckinBoard systemSettings={systemSettings} />}
+            {activeTab === 'ai_reply' && <AiReplyPanel />}
             {activeTab === 'departure_list' && <DepartureList bookings={bookings} selectedDate={selectedDate} />}
             {activeTab === 'vouchers' && <VoucherManagement />}
             {activeTab === 'users' && <UserManagement />}

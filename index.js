@@ -27,6 +27,7 @@ const CheckinBoard = require('./services/CheckinBoard');
 const BookingAmount = require('./services/BookingAmount');
 const BookingCancel = require('./services/BookingCancel');
 const McpServer = require('./services/McpServer');
+const AiReplyAdmin = require('./services/AiReplyAdmin');
 const ExpiryReminder = require('./services/ExpiryReminder');
 const MemberNameEdit = require('./services/MemberNameEdit');
 const OperationalCalendar = require('./services/OperationalCalendar');
@@ -994,6 +995,50 @@ app.post('/api/group-matching-settings', requireAuth('settings'), async (req, re
 // 金鑰放環境變數 MCP_API_KEY，用 Authorization: Bearer 驗證；沒設定時回 503（介面關閉）。
 app.post('/mcp', McpServer.createHandler());
 app.all('/mcp', (req, res) => res.status(405).set('Allow', 'POST').json({ error: '只支援 POST' }));
+
+// ── 後台「AI 回覆」分頁：固定答案 + 轉給員工的清單（AiReplyAdmin）──
+function sendAiReplyError(res, error) {
+  if (error instanceof AiReplyAdmin.InputError) return res.status(400).json({ error: error.message });
+  if (error instanceof AiReplyAdmin.NotFoundError) return res.status(404).json({ error: error.message });
+  if (error instanceof AiReplyAdmin.ConflictError) return res.status(409).json({ error: error.message });
+  console.error('[AiReply]', error.message);
+  return res.status(500).json({ error: error.message });
+}
+
+app.get('/api/ai-reply/faq', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    res.json(await AiReplyAdmin.getFaq());
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.put('/api/ai-reply/faq', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    const { items, expected_updated_at: expectedUpdatedAt } = req.body || {};
+    const saved = await AiReplyAdmin.saveFaq({ items, expectedUpdatedAt: expectedUpdatedAt || null, updatedBy: req.admin?.name });
+    res.json({ success: true, ...saved });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.get('/api/ai-reply/handoffs', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    res.json(await AiReplyAdmin.getHandoffs());
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.post('/api/ai-reply/handoffs/:id/status', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    const result = await AiReplyAdmin.setHandoffStatus({ id: req.params.id, status: req.body?.status, by: req.admin?.name });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
 
 // ── 報到看板：已出發 + 全員到齊後自動移除（CheckinBoard）──
 const CHECKIN_BOARD_PERMS = ['checkin_board', 'starter'];
