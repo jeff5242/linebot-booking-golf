@@ -1152,10 +1152,11 @@ app.post('/api/bookings/:id/cancel', requireAuth('starter'), async (req, res) =>
 // 5.4 客人自己取消預約（LIFF「我的預約」）：取消後通知候補名單
 app.post('/api/bookings/:id/customer-cancel', async (req, res) => {
   try {
-    const phone = BookingCancel.normalizePhone(req.body?.phone);
-    if (!phone) return res.status(400).json({ error: '請提供正確的手機號碼' });
+    // 照客人頁面存的手機字串查（舊資料有市話、橫線），和「我的預約」找預約的方式一致
+    const phones = BookingCancel.phoneLookupValues(req.body?.phone);
+    if (phones.length === 0) return res.status(400).json({ error: '請提供手機號碼' });
 
-    const { data: userRows, error: uErr } = await supabase.from('users').select('id').eq('phone', phone);
+    const { data: userRows, error: uErr } = await supabase.from('users').select('id').in('phone', phones);
     if (uErr) throw uErr;
     const { data: booking, error: bErr } = await supabase
       .from('bookings').select('id, user_id, status').eq('id', req.params.id).maybeSingle();

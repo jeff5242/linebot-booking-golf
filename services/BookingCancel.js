@@ -11,6 +11,21 @@ function normalizePhone(phone) {
   return /^09\d{8}$/.test(clean) ? clean : null;
 }
 
+const MAX_PHONE_LENGTH = 30;
+
+/**
+ * 用客人送來的手機，要拿哪些值去查會員。
+ * 客人頁面存的是資料庫裡原本的手機字串（舊資料有市話、橫線、多餘空白），
+ * 也是用這個字串找到自己的預約；所以這裡照原字串查，另外加查純數字的寫法。
+ * @param {*} phone 外部輸入，不可信
+ * @returns {string[]} 空陣列 = 沒有可查的值
+ */
+function phoneLookupValues(phone) {
+  if (typeof phone !== 'string' || !phone.trim() || phone.length > MAX_PHONE_LENGTH) return [];
+  const normalized = normalizePhone(phone);
+  return [...new Set([phone, normalized].filter(Boolean))];
+}
+
 /**
  * 這位客人能不能取消這筆預約。
  * @param {{user_id: string, status: string}|null} booking
@@ -27,4 +42,4 @@ function checkCustomerCancel(booking, userIds) {
   return { ok: true };
 }
 
-module.exports = { normalizePhone, checkCustomerCancel };
+module.exports = { MAX_PHONE_LENGTH, normalizePhone, phoneLookupValues, checkCustomerCancel };
