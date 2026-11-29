@@ -71,4 +71,25 @@ await t('normalizePhone：只留數字，格式錯誤回 null', () => {
   assert.equal(BC.normalizePhone(undefined), null);
 });
 
+// 客人頁面是用「資料庫裡原本的手機字串」找到自己的預約，取消時也必須用同一個字串找得到人
+await t('phoneLookupValues：標準手機 → 只查一個值', () => {
+  assert.deepEqual(BC.phoneLookupValues('0912345678'), ['0912345678']);
+});
+await t('phoneLookupValues：有橫線的手機 → 原字串和純數字都查', () => {
+  assert.deepEqual(BC.phoneLookupValues('0912-345-678'), ['0912-345-678', '0912345678']);
+});
+await t('phoneLookupValues：市話、後面多空白 → 照原字串查（舊資料也能取消）', () => {
+  assert.deepEqual(BC.phoneLookupValues('04-2345-6789'), ['04-2345-6789']);
+  assert.deepEqual(BC.phoneLookupValues('0412345678 '), ['0412345678 ']);
+});
+await t('phoneLookupValues：空白、不是字串、太長 → 不查', () => {
+  assert.deepEqual(BC.phoneLookupValues(''), []);
+  assert.deepEqual(BC.phoneLookupValues('   '), []);
+  assert.deepEqual(BC.phoneLookupValues(null), []);
+  assert.deepEqual(BC.phoneLookupValues(undefined), []);
+  assert.deepEqual(BC.phoneLookupValues(912345678), []);
+  assert.deepEqual(BC.phoneLookupValues({ phone: '0912345678' }), []);
+  assert.deepEqual(BC.phoneLookupValues('0'.repeat(BC.MAX_PHONE_LENGTH + 1)), []);
+});
+
 console.log(`\n通過 ${passed} 項`);
