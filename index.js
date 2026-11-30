@@ -27,6 +27,7 @@ const CheckinBoard = require('./services/CheckinBoard');
 const BookingAmount = require('./services/BookingAmount');
 const BookingCancel = require('./services/BookingCancel');
 const McpServer = require('./services/McpServer');
+const McpRateLimit = require('./services/McpRateLimit');
 const AiReplyAdmin = require('./services/AiReplyAdmin');
 const LineAiReply = require('./services/LineAiReply');
 const lineReplyConfig = require('./services/ai/lineReplyConfig');
@@ -995,6 +996,8 @@ app.post('/api/group-matching-settings', requireAuth('settings'), async (req, re
 
 // ── MCP 介面（給 AI 助理用的預約查詢工具）──
 // 金鑰放環境變數 MCP_API_KEY，用 Authorization: Bearer 驗證；沒設定時回 503（介面關閉）。
+// 流量限制：金鑰正確每分鐘 120 次（MCP_RATE_LIMIT_PER_MINUTE 可調），金鑰錯誤每 15 分鐘 30 次。
+app.use('/mcp', McpRateLimit.createMcpLimiters());
 app.post('/mcp', McpServer.createHandler());
 app.all('/mcp', (req, res) => res.status(405).set('Allow', 'POST').json({ error: '只支援 POST' }));
 
