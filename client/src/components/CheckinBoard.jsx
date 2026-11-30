@@ -27,14 +27,28 @@ function CheckIcon({ size, stroke = 3 }) {
     );
 }
 
-const nameStyle = { fontSize: 56, lineHeight: 1.1, fontWeight: 900, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
+// 行高必須不小於字型本身的行框（中文字型約 1.37 到 1.45），否則 overflow: hidden 會切到筆畫的上下緣
+const nameStyle = { fontSize: 56, lineHeight: 1.4, fontWeight: 900, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
 const tileBase = { borderRadius: 12, padding: '8px 14px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, minWidth: 0 };
 
-function Seat({ seat }) {
+// 全員到齊的組下方會多一列「已出發」，座位格變矮，放不下「名字＋已報到」兩行。
+// 這時改成一行：打勾圖示＋名字（這種組每個人都已報到，打勾圖示就是「已報到」的標示）。
+const compactTile = { ...tileBase, flexDirection: 'row', gap: 10, padding: '6px 14px' };
+const compactName = { ...nameStyle, fontSize: 44, minWidth: 0 };
+
+function Seat({ seat, compact = false }) {
     if (seat.empty) {
         return (
             <div style={{ border: `2px dashed ${C.empty}`, color: C.emptyText, borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 26, fontWeight: 500 }}>
                 空位
+            </div>
+        );
+    }
+    if (seat.checked && compact) {
+        return (
+            <div style={{ ...compactTile, background: C.green, color: '#fff' }} aria-label={`${seat.name} 已報到`}>
+                <span style={{ flexShrink: 0, display: 'flex' }}><CheckIcon size={34} stroke={3.5} /></span>
+                <span style={compactName}>{seat.name}</span>
             </div>
         );
     }
@@ -79,6 +93,7 @@ function DepartBar({ g, onDepart, busy }) {
 }
 
 function GroupCard({ g, onDepart, canDepart, busy }) {
+    const showDepartBar = g.allIn && canDepart;
     return (
         <section style={{ background: C.card, border: `1px solid ${C.cardLine}`, borderRadius: 18, padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: 16, minHeight: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
@@ -94,9 +109,9 @@ function GroupCard({ g, onDepart, canDepart, busy }) {
                 )}
             </div>
             <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridAutoRows: 'minmax(0, 1fr)', gap: 12 }}>
-                {g.seats.map((s, i) => <Seat key={i} seat={s} />)}
+                {g.seats.map((s, i) => <Seat key={i} seat={s} compact={showDepartBar} />)}
             </div>
-            {g.allIn && canDepart && <DepartBar g={g} onDepart={onDepart} busy={busy} />}
+            {showDepartBar && <DepartBar g={g} onDepart={onDepart} busy={busy} />}
         </section>
     );
 }
