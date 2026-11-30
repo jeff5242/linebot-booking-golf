@@ -158,7 +158,7 @@ console.log('AiReplyAdmin：轉給員工的清單');
 await t('normalizeHandoffs：補上缺的欄位，丟掉沒有 id 的資料', () => {
   const out = AR.normalizeHandoffs({ items: [{ id: 'h1', summary: 's', at: 'x' }, { summary: '沒有 id' }, null] });
   assert.equal(out.length, 1);
-  assert.deepEqual(out[0], { id: 'h1', at: 'x', category: 'other', summary: 's', source: '', status: 'open', handledAt: null, handledBy: null });
+  assert.deepEqual(out[0], { id: 'h1', at: 'x', category: 'other', summary: 's', source: '', customer: null, status: 'open', handledAt: null, handledBy: null });
 });
 
 await t('summarizeHandoffs：算出待處理與已處理的筆數', () => {
@@ -222,6 +222,12 @@ await t('AI 之後再新增一筆時，保留員工標過的處理狀態', () =>
   const marked = AR.applyHandoffStatus({ items: [handoff('a')] }, 'a', 'done', { at: 't', by: '小美' });
   const next = AiTools.appendHandoffItem(marked, handoff('b'));
   assert.deepEqual(next.items.map(i => [i.id, i.status, i.handledBy || null]), [['b', 'open', null], ['a', 'done', '小美']]);
+});
+
+await t('normalizeHandoffs：LINE 來的紀錄帶客人標示', () => {
+  const out = AR.normalizeHandoffs({ items: [handoff('a', { source: 'line', customer: ' 王小明（手機末 3 碼 678） ' }), handoff('b')] });
+  assert.equal(out[0].customer, '王小明（手機末 3 碼 678）');
+  assert.equal(out[1].customer, null);
 });
 
 console.log(`\n全部通過：${passed} 項`);

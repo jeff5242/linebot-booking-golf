@@ -34,3 +34,12 @@ export async function saveHandoffStatus(id, status) {
     });
     return readJson(res, '更新失敗');
 }
+
+export async function fetchLineConfig() {
+    return readJson(await adminFetch('/api/ai-reply/line-config'), '讀取 LINE 自動回覆設定失敗');
+}
+
+export async function saveLineConfig(config) {
+    const res = await adminFetch('/api/ai-reply/line-config', { method: 'PUT', body: JSON.stringify({ config }) });
+    return readJson(res, '儲存 LINE 自動回覆設定失敗');
+}
