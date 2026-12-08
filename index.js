@@ -22,13 +22,24 @@ const crypto = require('crypto');
 const { createClient } = require('@supabase/supabase-js');
 const { getSettings, updateSettings } = require('./services/SystemSettings');
 const { generateTimeSlots, processWaitlist } = require('./services/BookingLogic');
+const GroupMatching = require('./services/GroupMatching');
+const CheckinBoard = require('./services/CheckinBoard');
+const BookingAmount = require('./services/BookingAmount');
+const BookingCancel = require('./services/BookingCancel');
+const McpServer = require('./services/McpServer');
+const McpRateLimit = require('./services/McpRateLimit');
+const AiReplyAdmin = require('./services/AiReplyAdmin');
+const LineAiReply = require('./services/LineAiReply');
+const lineReplyConfig = require('./services/ai/lineReplyConfig');
+const ExpiryReminder = require('./services/ExpiryReminder');
+const MemberNameEdit = require('./services/MemberNameEdit');
 const OperationalCalendar = require('./services/OperationalCalendar');
 const CaddyManagement = require('./services/CaddyManagement');
 const ChargeCard = require('./services/ChargeCard');
 const { login: adminLogin, loginByOtp: adminLoginByOtp, issueTokenForUsername } = require('./services/AuthService');
 const StaffRichMenu = require('./services/StaffRichMenu');
 const AppConfig = require('./services/AppConfig');
-const { requireAuth, optionalAuth } = require('./middleware/auth');
+const { requireAuth, requireAnyPermission, optionalAuth } = require('./middleware/auth');
 const RoleMgmt = require('./services/RoleManagement');
 const bcrypt = require('bcryptjs');
 const OtpService = require('./services/OtpService');
@@ -502,12 +513,17 @@ app.get('/api/users', requireAuth('users'), async (req, res) => {
     // Apply pagination and ordering
     query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
 
-    const { data, count, error } = await query;
+    // 改名紀錄只用來標示「已改名」，讀取失敗不影響會員列表
+    const nameEditsPromise = MemberNameEdit.getEditLog().catch(err => {
+      console.error('Get Member Name Edits Error:', err);
+      return {};
+    });
+    const [{ data, count, error }, nameEdits] = await Promise.all([query, nameEditsPromise]);
 
     if (error) throw error;
 
     res.json({
-      users: data || [],
+      users: (data || []).map(u => ({ ...u, name_edited: Boolean(nameEdits[u.id]) })),
       total: count || 0,
       page,
       totalPages: Math.ceil((count || 0) / limit)
@@ -515,6 +531,36 @@ app.get('/api/users', requireAuth('users'), async (req, res) => {
   } catch (error) {
     console.error('Get Users Error:', error);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// 修改會員名稱（只改名字；留紀錄；之後試算表同步不覆蓋）
+app.put('/api/users/:id/display-name', requireAuth('users'), async (req, res) => {
+  try {
+    const result = await MemberNameEdit.renameMember({
+      userId: req.params.id,
+      newName: req.body?.displayName,
+      operator: req.admin?.name,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    if (error instanceof MemberNameEdit.NameEditError) {
+      return res.status(error.status).json({ success: false, code: error.code, error: error.message });
+    }
+    console.error('Rename Member Error:', error);
+    res.status(500).json({ success: false, error: '修改失敗，請稍後再試' });
+  }
+});
+
+// 改名紀錄（最新在前）；帶 userId 只看該會員
+app.get('/api/member-name-edits', requireAuth('users'), async (req, res) => {
+  try {
+    const all = MemberNameEdit.flattenLog(await MemberNameEdit.getEditLog());
+    const edits = req.query.userId ? all.filter(e => e.userId === req.query.userId) : all;
+    res.json({ success: true, edits });
+  } catch (error) {
+    console.error('Get Member Name Edits Error:', error);
+    res.status(500).json({ success: false, error: '讀取紀錄失敗' });
   }
 });
 
@@ -706,25 +752,33 @@ app.post('/api/bookings', async (req, res) => {
       return res.status(404).json({ error: '找不到使用者資料，請先完成註冊' });
     }
 
-    // Calculate amount via RateManagement (best-effort, fallback to 0)
-    let amount = 0;
+    // 散客自動併組（啟用日 + 強制）：1~2 人散客、未同意併組、當天尚有未滿組 → 擋下，請先併組。
+    // 功能未啟用 / 非啟用日 / 非強制 → isActiveOn 或 force 為 false，整段跳過，建立流程完全照舊（零影響）。
     try {
-      const dayOfWeek = new Date(date).getDay();
-      const isHoliday = dayOfWeek === 0 || dayOfWeek === 6;
-      const feeResult = await RateManagement.calculateTotalFee({
-        tier: 'guest',
-        holes: Number(holes),
-        isHoliday,
-        numPlayers: Number(players_count),
-        includeCart: !!needs_cart,
-        includeCaddy: !!needs_caddie
-      });
-      if (feeResult && feeResult.totalAmount) {
-        amount = feeResult.totalAmount;
+      const gmConfig = await GroupMatching.getConfig();
+      const accepted = req.body.allow_matching === true;
+      if (gmConfig.force && Number(players_count) <= 2 && !accepted && GroupMatching.isActiveOn(date, gmConfig)) {
+        const { groups } = await GroupMatching.findMergeableGroups({
+          date, time, excludeUserId: userId, config: gmConfig, bookingSettings: settings,
+          playersCount: Number(players_count),
+        });
+        if (groups.length > 0) {
+          return res.status(409).json({
+            error: '本日採自動併組，請選擇併入現有組別（或勾選同意併組）',
+            code: 'MERGE_REQUIRED',
+            groups,
+          });
+        }
       }
-    } catch (calcErr) {
-      console.warn('Fee calculation skipped:', calcErr.message);
+    } catch (gmErr) {
+      console.warn('Group matching check skipped:', gmErr.message);
     }
+
+    // Calculate amount via RateManagement (best-effort, fallback to 0)
+    const amount = (await BookingAmount.estimateAmount(
+      { date, holes, players_count, needs_cart, needs_caddie },
+      RateManagement.calculateTotalFee
+    )) || 0;
 
     // Insert booking
     const { data: booking, error: insertError } = await supabase
@@ -852,6 +906,255 @@ app.post('/api/waitlist', async (req, res) => {
   }
 });
 
+// ── 散客自動併組（GroupMatching）──
+// 功能總開關 group_matching.enabled 預設 false；未啟用或非啟用日 → active:false、groups:[]，
+// 前端據此完全走既有預約流程（零影響）。
+
+// 查當天可併組候選（LIFF 預約頁；去識別，不含姓名電話）
+app.get('/api/bookings/mergeable', async (req, res) => {
+  try {
+    const { date, time, phone, players } = req.query; // players：這次要併入的人數，只列空位夠的組
+    if (!date) return res.status(400).json({ error: '缺少日期' });
+    const config = await GroupMatching.getConfig();
+    if (!GroupMatching.isActiveOn(date, config)) return res.json({ active: false, groups: [] });
+
+    let excludeUserId = null;
+    if (phone) {
+      const clean = String(phone).replace(/[^0-9]/g, '');
+      const { data: u } = await supabase.from('users').select('id').eq('phone', clean).limit(1);
+      excludeUserId = u?.[0]?.id || null;
+    }
+    const bookingSettings = await getSettings();
+    const result = await GroupMatching.findMergeableGroups({
+      date, time, excludeUserId, config, bookingSettings, playersCount: players,
+    });
+    res.json({ ...result, force: config.force }); // force：前端據此決定是否提供「自己開組」
+
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 併入既有組（散客同意併組時呼叫）
+app.post('/api/bookings/join-group', async (req, res) => {
+  try {
+    const { phone, target_booking_id, players_info } = req.body || {};
+    if (!phone || !target_booking_id || !Array.isArray(players_info) || players_info.length === 0) {
+      return res.status(400).json({ error: '缺少必要欄位 (phone, target_booking_id, players_info)' });
+    }
+    const clean = String(phone).replace(/[^0-9]/g, '');
+    if (!/^09\d{8}$/.test(clean)) return res.status(400).json({ error: '請輸入正確的台灣手機號碼格式' });
+    for (const p of players_info) {
+      if (!p?.name || String(p.name).trim() === '') return res.status(400).json({ error: '球友姓名為必填' });
+    }
+
+    // 散客須為已註冊會員（與建立預約一致）
+    const { data: users } = await supabase.from('users')
+      .select('id, line_user_id, display_name').eq('phone', clean)
+      .order('created_at', { ascending: false }).limit(1);
+    if (!users || users.length === 0) return res.status(404).json({ error: '找不到使用者資料，請先完成註冊' });
+
+    const config = await GroupMatching.getConfig();
+    const { data: target } = await supabase.from('bookings').select('id, date, status').eq('id', target_booking_id).maybeSingle();
+    if (!target) return res.status(404).json({ error: '找不到目標組' });
+    if (!GroupMatching.isActiveOn(target.date, config)) return res.status(400).json({ error: '該日未開放自動併組' });
+
+    // 帶散客手機進 players_info，供「我的預約」查找
+    const joiners = players_info.map(p => ({ name: String(p.name).trim(), phone: p.phone || clean }));
+    const result = await GroupMatching.joinGroup({ targetBookingId: target_booking_id, joiners, config });
+
+    // LINE 併組成功通知（best-effort）
+    if (users[0].line_user_id) {
+      const dateStr = String(target.date).replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3');
+      sendPushMessage(users[0].line_user_id,
+        [{ type: 'text', text: `✅ 併組成功\n${dateStr} 已為您安排併組，該組目前 ${result.players_count} 人。` }]).catch(() => {});
+    }
+    res.json({ success: true, ...result });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// 後台：讀/寫 自動併組設定（enabled/enabledWeekdays/enabledDates/force/maxPerGroup）
+app.get('/api/group-matching-settings', requireAuth('settings'), async (req, res) => {
+  try {
+    res.json(await GroupMatching.getConfig());
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+app.post('/api/group-matching-settings', requireAuth('settings'), async (req, res) => {
+  try {
+    const clean = GroupMatching.normalizeConfig(req.body?.config || req.body);
+    await supabase.from('system_settings').upsert({
+      key: GroupMatching.SETTINGS_KEY, value: clean, updated_at: new Date().toISOString(),
+    });
+    res.json({ success: true, config: clean });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── MCP 介面（給 AI 助理用的預約查詢工具）──
+// 金鑰放環境變數 MCP_API_KEY，用 Authorization: Bearer 驗證；沒設定時回 503（介面關閉）。
+// 流量限制：金鑰正確每分鐘 120 次（MCP_RATE_LIMIT_PER_MINUTE 可調），金鑰錯誤每 15 分鐘 30 次。
+app.use('/mcp', McpRateLimit.createMcpLimiters());
+app.post('/mcp', McpServer.createHandler());
+app.all('/mcp', (req, res) => res.status(405).set('Allow', 'POST').json({ error: '只支援 POST' }));
+
+// ── 後台「AI 回覆」分頁：固定答案 + 轉給員工的清單（AiReplyAdmin）──
+function sendAiReplyError(res, error) {
+  if (error instanceof AiReplyAdmin.InputError) return res.status(400).json({ error: error.message });
+  if (error instanceof AiReplyAdmin.NotFoundError) return res.status(404).json({ error: error.message });
+  if (error instanceof AiReplyAdmin.ConflictError) return res.status(409).json({ error: error.message });
+  console.error('[AiReply]', error.message);
+  return res.status(500).json({ error: error.message });
+}
+
+app.get('/api/ai-reply/faq', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    res.json(await AiReplyAdmin.getFaq());
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.put('/api/ai-reply/faq', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    const { items, expected_updated_at: expectedUpdatedAt } = req.body || {};
+    const saved = await AiReplyAdmin.saveFaq({ items, expectedUpdatedAt: expectedUpdatedAt || null, updatedBy: req.admin?.name });
+    res.json({ success: true, ...saved });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.get('/api/ai-reply/handoffs', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    res.json(await AiReplyAdmin.getHandoffs());
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.post('/api/ai-reply/handoffs/:id/status', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    const result = await AiReplyAdmin.setHandoffStatus({ id: req.params.id, status: req.body?.status, by: req.admin?.name });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+// 後台「AI 回覆」分頁：LINE 自動回覆的開關設定
+app.get('/api/ai-reply/line-config', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    res.json({
+      config: await lineReplyConfig.getConfig(),
+      apiKeyConfigured: Boolean(process.env.ANTHROPIC_API_KEY),
+    });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+app.put('/api/ai-reply/line-config', requireAuth('ai_reply'), async (req, res) => {
+  try {
+    const config = await lineReplyConfig.saveConfig(req.body?.config);
+    LineAiReply.clearConfigCache();
+    console.log(`[LineAiReply] 設定已更新 by=${req.admin?.name || '-'} enabled=${config.enabled} audience=${config.audience}`);
+    res.json({ success: true, config, apiKeyConfigured: Boolean(process.env.ANTHROPIC_API_KEY) });
+  } catch (error) {
+    sendAiReplyError(res, error);
+  }
+});
+
+// ── 報到看板：已出發 + 全員到齊後自動移除（CheckinBoard）──
+const CHECKIN_BOARD_PERMS = ['checkin_board', 'starter'];
+
+// 看板/出發台：讀當天已出發的組 + 自動移除設定
+app.get('/api/checkin-board/state', requireAnyPermission(CHECKIN_BOARD_PERMS), async (req, res) => {
+  try {
+    const date = String(req.query.date || '');
+    if (!CheckinBoard.isValidDate(date)) return res.status(400).json({ error: '日期格式必須是 YYYY-MM-DD' });
+    const [config, departed] = await Promise.all([CheckinBoard.getConfig(), CheckinBoard.getDeparted(date)]);
+    res.json({ date, config, autoHideSeconds: CheckinBoard.effectiveAutoHideSeconds(config), departed });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 看板：按「已出發」（departed=true）或「復原」（departed=false）
+app.post('/api/checkin-board/departed', requireAnyPermission(CHECKIN_BOARD_PERMS), async (req, res) => {
+  try {
+    const { date, booking_id: bookingId, departed } = req.body || {};
+    if (!CheckinBoard.isValidDate(date)) return res.status(400).json({ error: '日期格式必須是 YYYY-MM-DD' });
+    if (typeof bookingId !== 'string' || !bookingId) return res.status(400).json({ error: '缺少預約編號' });
+    if (typeof departed !== 'boolean') return res.status(400).json({ error: 'departed 必須是 true 或 false' });
+
+    if (departed) {
+      const { data: booking, error: bErr } = await supabase
+        .from('bookings').select('id, date, status').eq('id', bookingId).maybeSingle();
+      if (bErr) return res.status(500).json({ error: `讀取預約失敗：${bErr.message}` });
+      if (!booking || booking.date !== date) return res.status(404).json({ error: '找不到這一天的這筆預約' });
+      if (booking.status === 'cancelled') return res.status(400).json({ error: '這筆預約已取消' });
+    }
+
+    const map = await CheckinBoard.setDeparted({ date, bookingId, departed, nowIso: new Date().toISOString() });
+    CheckinBoard.pruneOldDeparted(CheckinBoard.pruneCutoff()).catch(err => console.error('[CheckinBoard] 清除舊紀錄失敗:', err.message));
+    res.json({ success: true, date, departed: map });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 後台參數設定：讀/寫 自動移除設定
+app.get('/api/checkin-board-settings', requireAuth('settings'), async (req, res) => {
+  try {
+    res.json(await CheckinBoard.getConfig());
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+app.post('/api/checkin-board-settings', requireAuth('settings'), async (req, res) => {
+  try {
+    const config = await CheckinBoard.saveConfig(req.body?.config || req.body);
+    res.json({ success: true, config });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── 票券到期提醒（ExpiryReminder）──
+app.get('/api/expiry-reminder-settings', requireAuth('settings'), async (req, res) => {
+  try {
+    res.json(await ExpiryReminder.getConfig());
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+app.post('/api/expiry-reminder-settings', requireAuth('settings'), async (req, res) => {
+  try {
+    const clean = ExpiryReminder.normalizeConfig(req.body?.config || req.body);
+    await supabase.from('system_settings').upsert({
+      key: ExpiryReminder.SETTINGS_KEY, value: clean, updated_at: new Date().toISOString(),
+    });
+    res.json({ success: true, config: clean });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+// 手動執行 / 試算（dry-run 不發送）；供後台按鈕與排程共用
+app.post('/api/admin/expiry-reminders/run', requireAuth('admins'), async (req, res) => {
+  try {
+    const dryRun = req.body?.dryRun !== false; // 預設 dry-run，需明確傳 false 才真的發
+    const result = await ExpiryReminder.run({ dryRun });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // 5. Cancel Booking (Trigger HOP)
 app.post('/api/bookings/:id/cancel', requireAuth('starter'), async (req, res) => {
   try {
@@ -871,6 +1174,47 @@ app.post('/api/bookings/:id/cancel', requireAuth('starter'), async (req, res) =>
     res.json({ success: true, message: 'Booking cancelled and waitlist processed' });
   } catch (error) {
     console.error('Cancel Error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 5.4 客人自己取消預約（LIFF「我的預約」）：取消後通知候補名單
+app.post('/api/bookings/:id/customer-cancel', async (req, res) => {
+  try {
+    // 照客人頁面存的手機字串查（舊資料有市話、橫線），和「我的預約」找預約的方式一致
+    const phones = BookingCancel.phoneLookupValues(req.body?.phone);
+    if (phones.length === 0) return res.status(400).json({ error: '請提供手機號碼' });
+
+    const { data: userRows, error: uErr } = await supabase.from('users').select('id').in('phone', phones);
+    if (uErr) throw uErr;
+    const { data: booking, error: bErr } = await supabase
+      .from('bookings').select('id, user_id, status').eq('id', req.params.id).maybeSingle();
+    if (bErr) throw bErr;
+
+    const check = BookingCancel.checkCustomerCancel(booking, (userRows || []).map(u => u.id));
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
+    if (check.alreadyCancelled) return res.json({ success: true, alreadyCancelled: true });
+
+    // 只在還沒報到、還沒取消時才改，避免和櫃台同時操作互蓋
+    const { data: updated, error } = await supabase
+      .from('bookings')
+      .update({ status: 'cancelled' })
+      .eq('id', booking.id)
+      .eq('status', booking.status)
+      .select('id');
+    if (error) throw error;
+    if (!updated || updated.length === 0) {
+      return res.status(409).json({ error: '預約狀態剛剛有變動，請重新整理後再試' });
+    }
+
+    try {
+      await processWaitlist(booking.id);
+    } catch (wlErr) {
+      console.error('Customer cancel: waitlist processing failed:', wlErr.message);
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Customer Cancel Error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -933,13 +1277,25 @@ app.put('/api/bookings/:id', requireAuth('starter'), async (req, res) => {
       return res.status(400).json({ error: '無更新內容' });
     }
 
+    // 人數、洞數、球車、桿弟、日期有改時，重算預估金額（已付款或算不出來時保留原金額）
+    if (BookingAmount.needsRecalc(updateData)) {
+      const { data: current, error: curErr } = await supabase
+        .from('bookings')
+        .select('date, holes, players_count, needs_cart, needs_caddie, payment_status')
+        .eq('id', id)
+        .maybeSingle();
+      if (curErr) throw curErr;
+      if (!current) return res.status(404).json({ error: '找不到這筆預約' });
+      Object.assign(updateData, await BookingAmount.amountPatch(current, updateData, RateManagement.calculateTotalFee));
+    }
+
     const { error } = await supabase
       .from('bookings')
       .update(updateData)
       .eq('id', id);
 
     if (error) throw error;
-    res.json({ success: true });
+    res.json({ success: true, amount: updateData.amount });
   } catch (error) {
     console.error('Update Booking Error:', error);
     res.status(500).json({ error: error.message });
@@ -1149,16 +1505,50 @@ async function handleEvent(event) {
     return Promise.resolve(null);
   }
 
-  // 回覆使用者訊息
+  // AI 回覆（預設關閉）。沒啟用時完全走下面原本的自動回覆。
+  // 啟用時在背景處理、不讓 webhook 等：Claude 回答要幾秒到二十幾秒。
+  if (await isLineAiActive()) {
+    replyWithAiOrDefault(event, userMessage).catch(err => console.error('[LineAiReply] 回覆失敗:', err.message));
+    return null;
+  }
+
+  return replyDefaultText(event.replyToken);
+}
+
+// 原本的自動回覆（服務人員忙線中或已下班）
+function replyDefaultText(replyToken) {
   return client.replyMessage({
-    replyToken: event.replyToken,
+    replyToken,
     messages: [
       {
         type: 'text',
-        text: `歡迎來到大衛營高爾夫球場！請使用下方選單預約擊球。\n操作不熟悉亦可訊息告知預約打球時間`,
+        text: `您好，歡迎來到大衛營高爾夫球場！\n目前服務人員忙線中或已下班，若要預約，請使用下方選單預約擊球。\n如不熟悉操作，也可以直接留言告知打球日期與時間，服務人員會盡快為您安排。`,
       },
     ],
   });
+}
+
+async function isLineAiActive() {
+  try {
+    return await LineAiReply.isActive(LineAiReply.defaultDeps());
+  } catch (err) {
+    console.error('[LineAiReply] 檢查開關失敗，視為關閉:', err.message);
+    return false;
+  }
+}
+
+const LINE_LOADING_SECONDS = 30;
+
+// AI 有回答就回 AI 的文字；不在回覆對象、暫停中、超過上限或出錯時，回原本的自動回覆
+async function replyWithAiOrDefault(event, userMessage) {
+  const userId = event.source?.userId;
+  const deps = {
+    ...LineAiReply.defaultDeps(),
+    onStart: (chatId) => client.showLoadingAnimation({ chatId, loadingSeconds: LINE_LOADING_SECONDS }),
+  };
+  const result = await LineAiReply.handleText({ userId, text: userMessage }, deps);
+  if (!result.handled) return replyDefaultText(event.replyToken);
+  return client.replyMessage({ replyToken: event.replyToken, messages: [{ type: 'text', text: result.text }] });
 }
 
 // ============================================
@@ -1319,6 +1709,13 @@ if (process.env.NODE_ENV !== 'test') {
   app.listen(PORT, () => {
     console.log(`LINE Bot 伺服器正在運行於 port ${PORT}`);
   });
+
+  // 票券到期提醒排程：每小時檢查一次（功能預設關閉時不動作；每日到執行時只跑一次）
+  const runExpiryTick = () => ExpiryReminder.maybeRunDaily()
+    .then(r => { if (r?.ran) console.log('[expiry-reminder] 已執行:', JSON.stringify(r)); })
+    .catch(err => console.error('[expiry-reminder] 排程錯誤:', err.message));
+  setTimeout(runExpiryTick, 60 * 1000);            // 啟動後 1 分鐘先檢查一次
+  setInterval(runExpiryTick, 60 * 60 * 1000);      // 之後每小時
 }
 
 module.exports = app;
@@ -2910,7 +3307,12 @@ app.post('/api/voucher-ops/issue-package', requireAuth('voucher_ops'), async (re
       validFrom: valid_from,
       invoiceNumber: invoice_number,
     });
-    res.json({ success: true, ...result, message: `成功發出「${result.package.name}」：果嶺券 ${result.green_fee.count} 張 + 商品券 ${result.product.count} 張` });
+    const tier = result.tierChange;
+    const tierNote = !tier ? ''
+      : tier.changed ? `\n會員身分已由「${tier.from}」改為「${tier.to}」`
+      : tier.error ? `\n⚠️ 會員身分未能改為「${tier.to}」，請通知工程端（${tier.error}）`
+      : '';
+    res.json({ success: true, ...result, message: `成功發出「${result.package.name}」：果嶺券 ${result.green_fee.count} 張 + 商品券 ${result.product.count} 張${tierNote}` });
   } catch (error) {
     res.status(400).json({ error: error.message });
   }

@@ -3,6 +3,20 @@ import { adminFetch, hasPermission } from '../utils/adminApi';
 import { VoucherActivityPanel } from './VoucherActivityPanel';
 import { InvoiceScanner } from './InvoiceScanner';
 
+// 「期滿後幾個月內要續約」：發券設定 renewal_grace_months，1 到 24 的整數才算期限；沒設定＝不限（不停權）
+// 須與後端 services/MemberTierChange.js 的 normalizeGraceMonths 一致
+const MAX_GRACE_MONTHS = 24;
+const normalizeGraceMonths = (value) => {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isInteger(n) && n >= 1 && n <= MAX_GRACE_MONTHS ? n : null;
+};
+// 過期超過這麼多個月後才續約，新券改從今天起算（續約期限不限時用；有期限時用期限的月數）
+const RESTART_AFTER_MONTHS = 2;
+// 停權的白金會員仍可買的套本（B 套本＝加入金卡會員；發券後會員身分由後端自動改為金卡會員）
+// 須與後端 services/MemberTierChange.js 的 GOLD_PACKAGE_INDEX 一致
+const LAPSED_ALLOWED_PACKAGE_INDEX = 1;
+
 const VOUCHER_TYPE_LABELS = {
     green_fee: '果嶺券',
     product: '商品券',
@@ -724,7 +738,7 @@ function PackageIssueSection({ userId, onIssued, settings }) {
     const pdPrice = settings?.product?.unit_price ?? 100;
     const MIN_RENEWAL_MONTHS = 9;
     const EXPIRY_MONTHS = 13;
-    const GRACE_MONTHS = 1;
+    const graceMonths = normalizeGraceMonths(settings?.renewal_grace_months); // null＝不限
     const [issuing, setIssuing] = useState(false);
     const [showPackageModal, setShowPackageModal] = useState(null);
     const [lastPurchaseDate, setLastPurchaseDate] = useState(null);
@@ -762,19 +776,26 @@ function PackageIssueSection({ userId, onIssued, settings }) {
                 const addMonths = (d, m) => { const r = new Date(d); r.setMonth(r.getMonth() + m); return r; };
                 const renewableDate = addMonths(last, MIN_RENEWAL_MONTHS);
                 const expiryDate = addMonths(last, EXPIRY_MONTHS);
-                const suspendDate = addMonths(last, EXPIRY_MONTHS + GRACE_MONTHS);
+                const suspendDate = graceMonths === null ? null : addMonths(last, EXPIRY_MONTHS + graceMonths);
+                const restartDate = suspendDate || addMonths(last, EXPIRY_MONTHS + RESTART_AFTER_MONTHS);
+                const expiryText = expiryDate.toISOString().slice(0, 10);
 
                 if (today < renewableDate) {
                     setRenewalStatus({ type: 'too_early', date: renewableDate.toISOString().slice(0, 10) });
-                } else if (today >= suspendDate) {
-                    setRenewalStatus({ type: 'suspended', date: suspendDate.toISOString().slice(0, 10), expiryDate: expiryDate.toISOString().slice(0, 10) });
+                } else if (suspendDate && today >= suspendDate) {
+                    setRenewalStatus({ type: 'suspended', date: suspendDate.toISOString().slice(0, 10), expiryDate: expiryText });
+                } else if (today >= expiryDate && suspendDate) {
+                    setRenewalStatus({ type: 'grace', expiryDate: expiryText, deadline: suspendDate.toISOString().slice(0, 10) });
                 } else if (today >= expiryDate) {
-                    setRenewalStatus({ type: 'grace', expiryDate: expiryDate.toISOString().slice(0, 10), deadline: suspendDate.toISOString().slice(0, 10) });
+                    setRenewalStatus({ type: 'no_limit', expiryDate: expiryText, fromToday: today >= restartDate });
                 }
 
                 // 起始日以後端 package-status 的建議（舊套本到期日）為準；沒有才用推算
+                // 已停權後重新續約：舊券早已過期，從今天起算
                 if (!(ps?.hasActive && ps?.suggestedStartDate)) {
-                    const next = new Date(last.getTime() + validityYears * 365.25 * 24 * 60 * 60 * 1000);
+                    const next = today >= restartDate
+                        ? today
+                        : new Date(last.getTime() + validityYears * 365.25 * 24 * 60 * 60 * 1000);
                     setCustomStartDate(next.toISOString().slice(0, 10));
                 }
             } else {
@@ -787,11 +808,16 @@ function PackageIssueSection({ userId, onIssued, settings }) {
         }
     };
 
+    const isSuspended = renewalStatus?.type === 'suspended';
+    const isLapsedGoldJoin = isSuspended && showPackageModal === LAPSED_ALLOWED_PACKAGE_INDEX;
+    const isSuspendedBlocked = isSuspended && !isLapsedGoldJoin;
+
     const handleIssuePackage = async () => {
         const pkg = PACKAGES[showPackageModal];
         const invoice = invoiceNumber.trim();
         if (!invoice) { alert('請輸入電子發票號碼'); return; }
-        if (!confirm(`確定要發出「${pkg.name}」嗎？\n果嶺券 ${pkg.green_fee} 張 + 商品券 ${pkg.product} 張\n起始日：${customStartDate}\n電子發票：${invoice}`)) return;
+        const tierLine = isLapsedGoldJoin ? '\n會員已停權：發這本＝加入金卡會員（白金會員身分會改為「金卡會員」）' : '';
+        if (!confirm(`確定要發出「${pkg.name}」嗎？\n果嶺券 ${pkg.green_fee} 張 + 商品券 ${pkg.product} 張\n起始日：${customStartDate}\n電子發票：${invoice}${tierLine}`)) return;
         setIssuing(true);
         try {
             const res = await adminFetch('/api/voucher-ops/issue-package', {
@@ -854,14 +880,17 @@ function PackageIssueSection({ userId, onIssued, settings }) {
                                     如需更換，請先於下方「全部退券」後再購買。
                                 </div>
                             </div>
-                        ) : renewalStatus?.type === 'suspended' ? (
+                        ) : isSuspendedBlocked ? (
                             <div style={{ padding: '14px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', marginBottom: '16px' }}>
                                 <div style={{ color: '#dc2626', fontWeight: '600', marginBottom: '6px' }}>會員已停權</div>
                                 <div style={{ fontSize: '13px', color: '#6b7280' }}>
                                     上次購買日期：{lastPurchaseDate}<br />
                                     會員過期日：{renewalStatus.expiryDate}（購買後 {EXPIRY_MONTHS} 個月）<br />
-                                    續約寬限期已於 <b>{renewalStatus.date}</b> 截止<br />
-                                    該用戶已無白金會員資格，僅能使用來賓卡
+                                    續約期限（期滿後 {graceMonths} 個月內）已於 <b>{renewalStatus.date}</b> 截止<br />
+                                    該用戶已無白金會員資格，僅能使用來賓卡<br />
+                                    {PACKAGES[LAPSED_ALLOWED_PACKAGE_INDEX] && (
+                                        <>如客人要加入金卡會員，請改按「<b>{PACKAGES[LAPSED_ALLOWED_PACKAGE_INDEX].name}</b>」</>
+                                    )}
                                 </div>
                             </div>
                         ) : (
@@ -871,7 +900,13 @@ function PackageIssueSection({ userId, onIssued, settings }) {
                                         續約：舊套本「{packageStatus.activePackage?.package_name}」於 <b>{packageStatus.activePackage?.valid_until}</b> 到期，新券將從該日起算 {validityYears} 年
                                     </div>
                                 )}
-                                {lastPurchaseDate && (
+                                {isLapsedGoldJoin && (
+                                    <div style={{ padding: '10px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', marginBottom: '10px', fontSize: '13px', color: '#92400e' }}>
+                                        會員已停權（續約期限於 {renewalStatus.date} 截止）。<br />
+                                        發這本＝<b>加入金卡會員</b>：原本是白金會員的，發券後身分自動改為「金卡會員」；新券從今天起算 {validityYears} 年。
+                                    </div>
+                                )}
+                                {lastPurchaseDate && !isLapsedGoldJoin && (
                                     <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '8px' }}>
                                         上次購買日期：{lastPurchaseDate}（+{validityYears}年 = {customStartDate}）
                                     </div>
@@ -883,7 +918,12 @@ function PackageIssueSection({ userId, onIssued, settings }) {
                                 )}
                                 {renewalStatus?.type === 'grace' && (
                                     <div style={{ padding: '10px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', marginBottom: '10px', fontSize: '13px', color: '#92400e' }}>
-                                        會員已於 {renewalStatus.expiryDate} 過期，寬限期至 <b>{renewalStatus.deadline}</b>，請儘速續約
+                                        會員已於 {renewalStatus.expiryDate} 過期，必須在 <b>{renewalStatus.deadline}</b> 前續約（期滿後 {graceMonths} 個月內）
+                                    </div>
+                                )}
+                                {renewalStatus?.type === 'no_limit' && (
+                                    <div style={{ padding: '10px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', marginBottom: '10px', fontSize: '13px', color: '#92400e' }}>
+                                        會員已於 {renewalStatus.expiryDate} 過期。目前<b>續約期限不限</b>，仍可續約{renewalStatus.fromToday ? `，新券從今天起算 ${validityYears} 年` : ''}
                                     </div>
                                 )}
                                 <label style={{ display: 'block', marginBottom: '6px', fontWeight: '500' }}>效期起始日</label>
@@ -921,7 +961,7 @@ function PackageIssueSection({ userId, onIssued, settings }) {
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                             <button onClick={() => setShowPackageModal(null)} style={cancelBtnStyle}>取消</button>
                             {(() => {
-                                const blocked = renewalStatus?.type === 'suspended' || (packageStatus?.hasActive && !packageStatus?.canIssue) || !invoiceNumber.trim();
+                                const blocked = isSuspendedBlocked || (packageStatus?.hasActive && !packageStatus?.canIssue) || !invoiceNumber.trim();
                                 return (
                                     <button
                                         onClick={handleIssuePackage}

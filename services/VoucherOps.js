@@ -2,6 +2,7 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const crypto = require('crypto');
+const MemberTierChange = require('./MemberTierChange');
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
@@ -29,6 +30,14 @@ function normalizePhone(phone) {
 // 套本可續約的最短間隔（距上次購買起算），與前端 PackageIssueSection 一致
 const MIN_RENEWAL_MONTHS = 9;
 
+// 續約活動開放期限：此日期（含）之前，一律開放續約，不受 MIN_RENEWAL_MONTHS 下限。
+// 僅放寬「太早不能續」的下限；停權（過期太久）仍照各會員上次購買時間判斷，不受此影響。
+// 要延長活動只需改這個日期後重新部署。
+const RENEWAL_OPEN_UNTIL = '2026-10-31';
+function isWithinRenewalWindow() {
+  return new Date() <= new Date(`${RENEWAL_OPEN_UNTIL}T23:59:59+08:00`);
+}
+
 const DEFAULT_ISSUE_SETTINGS = {
   green_fee: { default_quantity: 10, unit_price: 200 },
   product: { default_quantity: 10, unit_price: 100 },
@@ -37,6 +46,8 @@ const DEFAULT_ISSUE_SETTINGS = {
     { name: 'B 套本 $2,800', price: 2800, green_fee: 9, product: 10 },
   ],
   validity_years: 1,
+  // 期滿後幾個月內要續約；null＝不限（過期多久都能續約，不停權）
+  renewal_grace_months: null,
 };
 
 /** 日期字串加 N 年，回傳 YYYY-MM-DD */
@@ -64,6 +75,8 @@ async function getActivePackage(userId) {
  * @returns {{ ok: boolean, reason?: string, renewableDate?: string }}
  */
 function isRenewalEligible(activePkg) {
+  // 續約活動期間：一律開放續約（提前續約），不受「距上次購買滿 9 個月」限制。
+  if (isWithinRenewalWindow()) return { ok: true };
   const basis = activePkg.valid_from || activePkg.created_at;
   if (!basis) return { ok: true };
   const renewable = new Date(basis);
@@ -122,9 +135,13 @@ async function getIssueSettings() {
 }
 
 async function updateIssueSettings(settings) {
+  const clean = {
+    ...settings,
+    renewal_grace_months: MemberTierChange.normalizeGraceMonths(settings?.renewal_grace_months),
+  };
   const { data, error } = await supabase
     .from('system_settings')
-    .upsert({ key: SETTINGS_KEY, value: settings, updated_at: new Date().toISOString() })
+    .upsert({ key: SETTINGS_KEY, value: clean, updated_at: new Date().toISOString() })
     .select()
     .single();
   if (error) throw error;
@@ -224,6 +241,37 @@ async function issueVouchers({ userId, voucherType, quantity, operatorName, vali
   return { vouchers: inserted, user };
 }
 
+/** 發套本前判斷是否要改會員身分（白金停權 + B 套本 → 金卡） */
+async function planTierChangeForUser(userId, packageIndex) {
+  if (!MemberTierChange.isPackageAllowedWhenLapsed(packageIndex)) return null;
+  const { data: buyer, error } = await supabase.from('users').select('golfer_type').eq('id', userId).maybeSingle();
+  if (error) throw error;
+  if (!buyer) return null;
+  const lastPurchaseDate = await getLastPurchaseDate(userId);
+  const settings = await getIssueSettings();
+  return MemberTierChange.planTierChange({
+    packageIndex, golferType: buyer.golfer_type, lastPurchaseDate,
+    graceMonths: settings?.renewal_grace_months,
+  });
+}
+
+/**
+ * 發券成功後改會員身分。券已發出（客人已付款），身分變更失敗不回滾券，
+ * 改回傳錯誤讓櫃檯知道要請工程端補改。
+ */
+async function applyTierChangeAfterIssue({ userId, plan, operatorName, packageName }) {
+  try {
+    const result = await MemberTierChange.applyTierChange({
+      userId, from: plan.from, to: plan.to, operator: operatorName,
+      reason: `白金停權後購買「${packageName}」`,
+    });
+    return { ...plan, changed: result.changed };
+  } catch (err) {
+    console.error('[VoucherOps] 會員身分變更失敗:', err);
+    return { ...plan, changed: false, error: err.message };
+  }
+}
+
 async function issuePackage({ userId, packageIndex, operatorName, validFrom, invoiceNumber }) {
   const settings = await getIssueSettings();
   const packages = settings.packages || DEFAULT_ISSUE_SETTINGS.packages;
@@ -236,6 +284,9 @@ async function issuePackage({ userId, packageIndex, operatorName, validFrom, inv
 
   const validityYears = settings.validity_years || 1;
   const today = new Date().toISOString().slice(0, 10);
+
+  // 停權的白金會員買 B 套本＝加入金卡會員：發券前先判斷（發券後上次購買日就變成今天了）
+  const tierPlan = await planTierChangeForUser(userId, packageIndex);
 
   // 檢查是否已有 active 套本：擋重複購買，或判斷為續約
   const active = await getActivePackage(userId);
@@ -302,6 +353,10 @@ async function issuePackage({ userId, packageIndex, operatorName, validFrom, inv
       operatorName, validFrom: startDate, validUntil: endDate, invoiceNumber: invoice,
     });
 
+    const tierChange = tierPlan
+      ? await applyTierChangeAfterIssue({ userId, plan: tierPlan, operatorName, packageName: pkg.name })
+      : null;
+
     return {
       package: pkg,
       green_fee: { count: greenResult.vouchers.length },
@@ -309,6 +364,7 @@ async function issuePackage({ userId, packageIndex, operatorName, validFrom, inv
       validFrom: startDate,
       validUntil: endDate,
       isRenewal,
+      tierChange,
     };
   } catch (err) {
     await supabase.from('voucher_packages').delete().eq('id', pkgRow.id);
@@ -396,7 +452,7 @@ async function scanRedeemVoucher({ voucherId, operatorName, allowGreenFee }) {
   // 條件式更新（status 仍為 active 才更新），避免併發重複核銷
   const { data: updated, error: updErr } = await supabase
     .from('vouchers')
-    .update({ status: 'redeemed', redeemed_at: new Date().toISOString() })
+    .update({ status: 'redeemed', redeemed_at: new Date().toISOString(), redeemed_by: operatorName || 'Admin' })
     .eq('id', voucherId)
     .eq('status', 'active')
     .select('id')

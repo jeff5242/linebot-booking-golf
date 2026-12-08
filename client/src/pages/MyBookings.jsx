@@ -5,6 +5,34 @@ import { useNavigate } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { sendLiffMessage } from '../utils/liffHelper';
 
+/**
+ * 取消預約。走後端，取消後才會通知候補名單。
+ * 後端還沒部署新版（404）時，退回原本直接改資料庫的作法，確保客人一定能取消。
+ * @returns {Promise<string|null>} 失敗時回錯誤訊息，成功回 null
+ */
+async function cancelBooking(id) {
+    const phone = localStorage.getItem('golf_user_phone');
+    const apiUrl = import.meta.env.VITE_API_URL || '';
+    try {
+        const res = await fetch(`${apiUrl}/api/bookings/${id}/customer-cancel`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone }),
+        });
+        if (res.ok) return null;
+        if (res.status !== 404) {
+            const data = await res.json().catch(() => ({}));
+            return data.error || '取消失敗，請稍後再試';
+        }
+        const data = await res.json().catch(() => null);
+        if (data?.error) return data.error; // 後端已有這個端點，只是找不到預約
+    } catch {
+        // 連不上後端：退回舊作法
+    }
+    const { error } = await supabase.from('bookings').update({ status: 'cancelled' }).eq('id', id);
+    return error ? error.message : null;
+}
+
 export function MyBookings() {
     const [bookings, setBookings] = useState([]);
     const [selectedBooking, setSelectedBooking] = useState(null);
@@ -36,21 +64,25 @@ export function MyBookings() {
         sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
         const cutoffDate = sevenDaysAgo.toISOString().split('T')[0];
 
-        const { data } = await supabase
-            .from('bookings')
-            .select('*')
-            .eq('user_id', user.id)
-            .gte('date', cutoffDate)
-            .order('date', { ascending: false })
-            .order('time', { ascending: false });
+        // ① 自己擁有的預約　② 被併入的組（players_info 含本人手機）
+        const [ownedRes, joinedRes] = await Promise.all([
+            supabase.from('bookings').select('*').eq('user_id', user.id).gte('date', cutoffDate),
+            supabase.from('bookings').select('*').contains('players_info', JSON.stringify([{ phone }])).gte('date', cutoffDate),
+        ]);
 
-        setBookings(data || []);
+        const map = new Map();
+        (ownedRes.data || []).forEach(b => map.set(b.id, { ...b, _isJoined: false }));
+        (joinedRes.data || []).forEach(b => { if (!map.has(b.id)) map.set(b.id, { ...b, _isJoined: b.user_id !== user.id }); });
+
+        const merged = [...map.values()].sort((a, b) =>
+            `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+        setBookings(merged);
     };
 
     const handleCancel = async (id) => {
         if (!confirm('確定取消?')) return;
         const booking = bookings.find(b => b.id === id);
-        const { error } = await supabase.from('bookings').update({ status: 'cancelled' }).eq('id', id);
+        const error = await cancelBooking(id);
         if (!error) {
             if (booking) {
                 const dateStr = booking.date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3');
@@ -58,6 +90,8 @@ export function MyBookings() {
                 sendLiffMessage(`已取消預約 ${dateStr} ${timeStr}`);
             }
             fetchMyBookings();
+        } else {
+            alert(`取消失敗：${error}`);
         }
     };
 
@@ -114,6 +148,13 @@ export function MyBookings() {
                             }}>
                                 {b.status === 'checked_in' ? '已報到' : b.status === 'cancelled' ? '已取消' : '已預約'}
                             </span>
+                            {b._isJoined && (
+                                <span style={{
+                                    padding: '4px 8px', borderRadius: '12px', backgroundColor: '#eef5f1',
+                                    color: '#1f6f52', fontSize: '0.8rem', fontWeight: 'bold', marginTop: '4px',
+                                    marginLeft: '6px', display: 'inline-block'
+                                }}>🤝 與其他球友併組</span>
+                            )}
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                             <button
@@ -121,7 +162,7 @@ export function MyBookings() {
                                 style={{ backgroundColor: '#e0f2fe', color: '#0369a1', border: 'none', padding: '8px 12px', borderRadius: '4px', cursor: 'pointer' }}>
                                 查看詳情
                             </button>
-                            {b.status !== 'cancelled' && b.status !== 'checked_in' && (
+                            {b.status !== 'cancelled' && b.status !== 'checked_in' && !b._isJoined && (
                                 <button
                                     onClick={() => handleCancel(b.id)}
                                     style={{ backgroundColor: '#fee2e2', color: '#ef4444', border: 'none', padding: '8px 12px', borderRadius: '4px' }}>

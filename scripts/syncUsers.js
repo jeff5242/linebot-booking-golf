@@ -1,6 +1,8 @@
 const { google } = require('googleapis');
 const { createClient } = require('@supabase/supabase-js');
 require('dotenv').config();
+const { getNameLockedPhones } = require('../services/MemberNameEdit');
+const { getTierLockedPhones } = require('../services/MemberTierChange');
 
 // Configuration
 const SHEET_ID = process.env.GOOGLE_SHEET_ID || '1cCgy5goR_INTdjTaBtKwlgx-f-iNGnejcu7Rz7yWuM8'; // Updated from user request
@@ -20,6 +22,23 @@ if (!supabaseUrl || !supabaseKey) {
 }
 
 const supabase = createClient(supabaseUrl, supabaseKey);
+
+/**
+ * 組出要 upsert 的會員資料。upsert 遇到既有會員時，沒帶的欄位不會被覆蓋：
+ * - 後台手動改過名字的電話（nameLockedPhones）不帶 display_name
+ * - 系統內改過會員身分的電話（tierLockedPhones，如白金停權改金卡）不帶 golfer_type
+ */
+function buildUserRow({ phone, name, memberNo, gender, taxId, golferType, validUntil }, nameLockedPhones, tierLockedPhones = new Set()) {
+    return {
+        phone,
+        ...(nameLockedPhones.has(phone) ? {} : { display_name: name }),
+        member_no: memberNo || null,
+        gender: gender || null,
+        tax_id: taxId || null,
+        ...(tierLockedPhones.has(phone) ? {} : { golfer_type: golferType || null }),
+        member_valid_until: validUntil || null
+    };
+}
 
 async function syncUsers() {
     console.log('Starting sync...');
@@ -58,6 +77,12 @@ async function syncUsers() {
         }
 
         console.log(`Found ${rows.length} rows.`);
+
+        // 後台手動改過名字的會員：同步時保留平台上的名字，不用試算表覆蓋
+        const nameLockedPhones = await getNameLockedPhones();
+        const tierLockedPhones = await getTierLockedPhones();
+        let nameKeptCount = 0;
+        let tierKeptCount = 0;
 
         // 3. Process each row
         let successCount = 0;
@@ -109,18 +134,19 @@ async function syncUsers() {
 
             // Upsert to Supabase
             // Use phone as unique key (or combined with name)
+            if (nameLockedPhones.has(phone)) nameKeptCount++;
+            if (tierLockedPhones.has(phone)) tierKeptCount++;
             const { data, error } = await supabase
                 .from('users')
-                .upsert({
-                    phone: phone,
-                    display_name: name,
-                    member_no: memberNo || null,
-                    gender: gender || null,
-                    tax_id: validTaxId || null,
-                    golfer_type: golferType || null,
-                    member_valid_until: validUntilDate || null
-                    // Add other fields as needed
-                }, { onConflict: 'phone' })
+                .upsert(buildUserRow({
+                    phone,
+                    name,
+                    memberNo,
+                    gender,
+                    taxId: validTaxId,
+                    golferType,
+                    validUntil: validUntilDate
+                }, nameLockedPhones, tierLockedPhones), { onConflict: 'phone' })
                 .select();
 
             if (error) {
@@ -131,8 +157,8 @@ async function syncUsers() {
             }
         }
 
-        console.log(`Sync Complete. Success: ${successCount}, Failed: ${failCount}`);
-        return { success: true, synced: successCount, failed: failCount };
+        console.log(`Sync Complete. Success: ${successCount}, Failed: ${failCount}, Name kept: ${nameKeptCount}, Tier kept: ${tierKeptCount}`);
+        return { success: true, synced: successCount, failed: failCount, nameKept: nameKeptCount, tierKept: tierKeptCount };
 
     } catch (error) {
         console.error('The API returned an error: ' + error);
@@ -145,4 +171,4 @@ if (require.main === module) {
     syncUsers();
 }
 
-module.exports = { syncUsers };
+module.exports = { syncUsers, buildUserRow };

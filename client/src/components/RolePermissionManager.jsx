@@ -6,6 +6,7 @@ const ALL_TABS = [
     { key: 'waitlist', label: '候補監控' },
     { key: 'scan', label: '📷 掃碼 (報到/核銷)' },
     { key: 'checkin_list', label: '📋 報到清單' },
+    { key: 'checkin_board', label: '🟩 報到看板' },
     { key: 'vouchers', label: '🎫 票券管理' },
     { key: 'users', label: '用戶管理' },
     { key: 'settings', label: '參數設定' },
@@ -19,6 +20,7 @@ const ALL_TABS = [
     { key: 'paper_report', label: '紙券明細' },
     { key: 'voucher_ops', label: '🎟️ 發券/用券' },
     { key: 'member_dedup', label: '🔗 會員去重' },
+    { key: 'ai_reply', label: '🤖 AI 回覆' },
     { key: 'redeem_green_fee', label: '⛳ 果嶺券核銷（限發球台）' },
 ];
 

@@ -17,6 +17,11 @@ import { VoucherUsageReport } from '../components/VoucherUsageReport';
 import { VoucherReportPanel } from '../components/VoucherReportPanel';
 import { VoucherOpsPanel } from '../components/VoucherOpsPanel';
 import { MemberDedupPanel } from '../components/MemberDedupPanel';
+import { MemberNameEditModal, MemberNameEditLog } from '../components/MemberNameEdit';
+import CheckinBoard from '../components/CheckinBoard';
+import AiReplyPanel from '../components/AiReplyPanel';
+import PlayerCheckinChips from '../components/PlayerCheckinChips';
+import { fetchBoardState } from '../utils/checkinBoardApi';
 import { getAdminPermissions, getAdminInfo, adminFetch, clearAdminSession } from '../utils/adminApi';
 
 const ALL_TABS = [
@@ -24,6 +29,7 @@ const ALL_TABS = [
     { key: 'waitlist', label: '候補監控' },
     { key: 'scan', label: '📷 掃碼 (報到/核銷)' },
     { key: 'checkin_list', label: '📋 報到清單' },
+    { key: 'checkin_board', label: '🟩 報到看板' },
     { key: 'vouchers', label: '🎫 票券管理' },
     { key: 'users', label: '用戶管理' },
     { key: 'settings', label: '參數設定' },
@@ -37,6 +43,7 @@ const ALL_TABS = [
     { key: 'paper_report', label: '紙券明細' },
     { key: 'voucher_ops', label: '🎟️ 發券/用券' },
     { key: 'member_dedup', label: '🔗 會員去重' },
+    { key: 'ai_reply', label: '🤖 AI 回覆' },
 ];
 
 // ... (DepartureList, CheckInList components remain unchanged)
@@ -1207,6 +1214,16 @@ function StarterDashboard({ selectedDate, setSelectedDate, bookings, fetchBookin
     const [slotFilter, setSlotFilter] = useState('all'); // 'all' | 'booked'
     const [hiddenSlots, setHiddenSlots] = useState([]);
     const [isSavingHidden, setIsSavingHidden] = useState(false);
+    const [departedMap, setDepartedMap] = useState({});
+
+    // 報到看板按「已出發」的組（system_settings）；讀不到時不標示，其他功能照常
+    useEffect(() => {
+        let cancelled = false;
+        fetchBoardState(format(selectedDate, 'yyyy-MM-dd'))
+            .then(state => { if (!cancelled) setDepartedMap(state.departed); })
+            .catch(() => { if (!cancelled) setDepartedMap({}); });
+        return () => { cancelled = true; };
+    }, [selectedDate, bookings]);
 
     // 載入選定日期的營運日曆覆蓋設定
     useEffect(() => {
@@ -1255,12 +1272,6 @@ function StarterDashboard({ selectedDate, setSelectedDate, bookings, fetchBookin
             return format(turnTime, 'HH:mm:ss') === timeStr;
         });
         return startObj;
-    };
-
-    const handleCheckIn = async (id) => {
-        if (!confirm('確認報到?')) return;
-        const { error } = await supabase.from('bookings').update({ status: 'checked_in', checkin_time: new Date() }).eq('id', id);
-        if (!error) fetchBookings();
     };
 
     const handleScheduleDeparture = async (id, currentTime) => {
@@ -1918,7 +1929,13 @@ function StarterDashboard({ selectedDate, setSelectedDate, bookings, fetchBookin
                                     <td style={{ padding: '12px', fontWeight: 'bold', textDecoration: isHidden ? 'line-through' : 'none', color: isHidden ? '#dc2626' : 'inherit' }}>{displayTime}</td>
                                     {booking ? (
                                         <>
-                                            <td style={{ padding: '12px' }}>{booking.status === 'checked_in' ? '已報到' : '已預約'}</td>
+                                            <td style={{ padding: '12px' }}>
+                                                {departedMap[booking.id] ? (
+                                                    <span style={{ display: 'inline-block', background: '#1f6f52', color: '#fff', padding: '2px 8px', borderRadius: '4px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                                                        已出發 {format(new Date(departedMap[booking.id]), 'HH:mm')}
+                                                    </span>
+                                                ) : (booking.status === 'checked_in' ? '已報到' : '已預約')}
+                                            </td>
                                             <td style={{ padding: '12px' }}>
                                                 {booking.users?.display_name || booking.players_info?.[0]?.name || '-'}
                                                 {booking.notes?.includes('果嶺隊預約') && (
@@ -1931,9 +1948,8 @@ function StarterDashboard({ selectedDate, setSelectedDate, bookings, fetchBookin
                                             <td style={{ padding: '12px' }}>{booking.players_count}人</td>
                                             <td style={{ padding: '12px' }}>
                                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-                                                    {!booking.checkin_time ? (
-                                                        <button onClick={() => handleCheckIn(booking.id)} className="btn" style={{ padding: '4px 8px', fontSize: '0.8rem', width: 'auto' }}>報到</button>
-                                                    ) : (
+                                                    <PlayerCheckinChips booking={booking} onChanged={fetchBookings} />
+                                                    {booking.checkin_time && (
                                                         <div style={{ background: '#ecfdf5', color: '#059669', padding: '2px 8px', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 'bold' }}>
                                                             {format(new Date(booking.checkin_time), 'HH:mm')}
                                                         </div>
@@ -2463,6 +2479,8 @@ function UserManagement() {
     const [totalPages, setTotalPages] = useState(1);
     const [total, setTotal] = useState(0);
     const [voucherOpsUser, setVoucherOpsUser] = useState(null);
+    const [nameEditUser, setNameEditUser] = useState(null);
+    const [showNameLog, setShowNameLog] = useState(false);
 
     // Filter states
     const [filters, setFilters] = useState({
@@ -2519,7 +2537,9 @@ function UserManagement() {
             const res = await adminFetch('/api/users/sync', { method: 'POST' });
             const data = await res.json();
             if (data.success) {
-                alert(`同步成功！\n新增/更新: ${data.synced} 筆\n失敗: ${data.failed} 筆`);
+                const keptNote = (data.nameKept ? `\n保留後台改過的名字: ${data.nameKept} 筆` : '')
+                    + (data.tierKept ? `\n保留系統改過的會員身分（白金停權改金卡）: ${data.tierKept} 筆` : '');
+                alert(`同步成功！\n新增/更新: ${data.synced} 筆\n失敗: ${data.failed} 筆${keptNote}`);
                 fetchUsers();
             } else {
                 alert('同步失敗: ' + (data.message || data.error));
@@ -2531,20 +2551,34 @@ function UserManagement() {
         }
     };
 
+    const handleNameSaved = (updated) => {
+        setUsers(prev => prev.map(u => (u.id === updated.id ? { ...u, display_name: updated.display_name, name_edited: true } : u)));
+        setNameEditUser(null);
+    };
+
     const golferTypes = ['白金會員', '社區會員', 'VIP-A', '一桿進洞', '金卡會員', '來賓'];
 
     return (
         <div className="card animate-fade-in">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
                 <h2 className="title" style={{ fontSize: '1.2rem', marginBottom: 0 }}>平台用戶管理 ({total})</h2>
-                <button
-                    onClick={handleSyncUsers}
-                    className="btn"
-                    disabled={loading}
-                    style={{ width: 'auto', background: '#0d9488', color: 'white', display: 'flex', alignItems: 'center', gap: '5px' }}
-                >
-                    {loading ? '處理中...' : '🔄 同步會員資料'}
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                        onClick={() => setShowNameLog(true)}
+                        className="btn"
+                        style={{ width: 'auto', background: 'white', color: '#374151', border: '1px solid #d1d5db' }}
+                    >
+                        📝 改名紀錄
+                    </button>
+                    <button
+                        onClick={handleSyncUsers}
+                        className="btn"
+                        disabled={loading}
+                        style={{ width: 'auto', background: '#0d9488', color: 'white', display: 'flex', alignItems: 'center', gap: '5px' }}
+                    >
+                        {loading ? '處理中...' : '🔄 同步會員資料'}
+                    </button>
+                </div>
             </div>
 
             {/* Filters */}
@@ -2610,7 +2644,22 @@ function UserManagement() {
                         ) : users.map(u => (
                             <tr key={u.id} style={{ borderBottom: '1px solid #eee' }}>
                                 <td style={{ padding: '10px', color: '#666' }}>{u.member_no || '-'}</td>
-                                <td style={{ padding: '10px', fontWeight: 'bold' }}>{u.display_name || '-'}</td>
+                                <td style={{ padding: '10px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                        <span style={{ fontWeight: 'bold' }}>{u.display_name || '-'}</span>
+                                        <button
+                                            onClick={() => setNameEditUser({ id: u.id, display_name: u.display_name, phone: u.phone, member_no: u.member_no })}
+                                            title="修改名字"
+                                            aria-label={`修改 ${u.display_name || ''} 的名字`}
+                                            style={{ padding: '2px 6px', fontSize: '12px', border: '1px solid #d1d5db', borderRadius: '4px', background: 'white', cursor: 'pointer' }}
+                                        >
+                                            ✏️
+                                        </button>
+                                        {u.name_edited && (
+                                            <span title="後台改過名字，同步時不會被試算表覆蓋" style={{ fontSize: '11px', color: '#92400e', background: '#fef3c7', padding: '1px 6px', borderRadius: '4px' }}>已改名</span>
+                                        )}
+                                    </div>
+                                </td>
                                 <td style={{ padding: '10px' }}>{u.phone}</td>
                                 <td style={{ padding: '10px' }}>
                                     {u.golfer_type && <span style={{ background: '#f3f4f6', padding: '2px 6px', borderRadius: '4px', fontSize: '0.85rem' }}>{u.golfer_type}</span>}
@@ -2668,6 +2717,11 @@ function UserManagement() {
                     </div>
                 </div>
             )}
+
+            {nameEditUser && (
+                <MemberNameEditModal user={nameEditUser} onClose={() => setNameEditUser(null)} onSaved={handleNameSaved} />
+            )}
+            {showNameLog && <MemberNameEditLog onClose={() => setShowNameLog(false)} />}
         </div>
     );
 }
@@ -2945,6 +2999,8 @@ export function AdminDashboard() {
             {activeTab === 'starter' && <StarterDashboard selectedDate={selectedDate} setSelectedDate={setSelectedDate} bookings={bookings} fetchBookings={fetchBookings} setChargeCardBooking={setChargeCardBooking} systemSettings={systemSettings} />}
             {activeTab === 'scan' && <QRScannerTab />}
             {activeTab === 'checkin_list' && <CheckInList bookings={bookings} selectedDate={selectedDate} />}
+            {activeTab === 'checkin_board' && <CheckinBoard systemSettings={systemSettings} />}
+            {activeTab === 'ai_reply' && <AiReplyPanel />}
             {activeTab === 'departure_list' && <DepartureList bookings={bookings} selectedDate={selectedDate} />}
             {activeTab === 'vouchers' && <VoucherManagement />}
             {activeTab === 'users' && <UserManagement />}
