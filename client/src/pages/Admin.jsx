@@ -16,6 +16,7 @@ import { SmsLogPanel } from '../components/SmsLogPanel';
 import { VoucherUsageReport } from '../components/VoucherUsageReport';
 import { VoucherReportPanel } from '../components/VoucherReportPanel';
 import { VoucherOpsPanel } from '../components/VoucherOpsPanel';
+import { MemberDedupPanel } from '../components/MemberDedupPanel';
 import { MemberNameEditModal, MemberNameEditLog } from '../components/MemberNameEdit';
 import CheckinBoard from '../components/CheckinBoard';
 import AiReplyPanel from '../components/AiReplyPanel';
@@ -41,6 +42,7 @@ const ALL_TABS = [
     { key: 'voucher_report', label: '📊 電子票券報表' },
     { key: 'paper_report', label: '紙券明細' },
     { key: 'voucher_ops', label: '🎟️ 發券/用券' },
+    { key: 'member_dedup', label: '🔗 會員去重' },
     { key: 'ai_reply', label: '🤖 AI 回覆' },
 ];
 
@@ -3013,6 +3015,7 @@ export function AdminDashboard() {
             {activeTab === 'voucher_report' && <VoucherReportPanel />}
             {activeTab === 'paper_report' && <VoucherUsageReport />}
             {activeTab === 'voucher_ops' && <VoucherOpsPanel />}
+            {activeTab === 'member_dedup' && <MemberDedupPanel />}
 
             {/* 收費卡彈窗 */}
             {chargeCardBooking && (
