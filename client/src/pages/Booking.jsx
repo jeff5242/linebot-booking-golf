@@ -6,6 +6,10 @@ import { supabase } from '../supabase';
 import { useNavigate } from 'react-router-dom';
 import { sendLiffMessage } from '../utils/liffHelper';
 
+// 一組滿編人數；未滿時球場可安排併組
+const FULL_GROUP_SIZE = 4;
+const UNDER_FULL_GROUP_NOTICE = '本組未滿 4 人，球場將視當日情況安排併組。';
+
 export function Booking() {
     const navigate = useNavigate();
     const [selectedDate, setSelectedDate] = useState(new Date());
@@ -275,7 +279,9 @@ export function Booking() {
             setShowPlayerModal(false);
             setMessageContent({
                 type: 'success',
-                message: `預約成功！\n日期：${format(selectedDate, 'yyyy-MM-dd')}\n時間：${format(pendingTime, 'HH:mm')}\n人數：${playersCount}人\n請於現場付款`
+                message: `預約成功！\n日期：${format(selectedDate, 'yyyy-MM-dd')}\n時間：${format(pendingTime, 'HH:mm')}\n人數：${playersCount}人\n請於現場付款`,
+                // 未滿 4 人：在成功畫面再提醒一次併組（表單上的提示容易被略過）
+                notice: playersCount < FULL_GROUP_SIZE ? UNDER_FULL_GROUP_NOTICE : ''
             });
             setShowMessageModal(true);
 
@@ -931,7 +937,7 @@ export function Booking() {
                                 </div>
                             </div>
 
-                            {playersCount < 4 && (
+                            {playersCount < FULL_GROUP_SIZE && (
                                 <div style={{ marginBottom: '12px', padding: '10px 12px', backgroundColor: '#fef3c7', borderRadius: '8px', border: '1px solid #fbbf24' }}>
                                     <p style={{ margin: 0, fontSize: '0.85rem', color: '#92400e', lineHeight: '1.4' }}>
                                         未滿 4 人之組別，球場將視當日情況安排併組，送出預約即表示同意接受併組安排。
@@ -1197,6 +1203,13 @@ export function Booking() {
                             }}>
                                 {messageContent.message}
                             </p>
+                            {messageContent.type === 'success' && messageContent.notice && (
+                                <div style={{ margin: '-14px 0 24px', padding: '12px 14px', backgroundColor: '#fef3c7', borderRadius: '8px', border: '1px solid #fbbf24', textAlign: 'left' }}>
+                                    <p style={{ margin: 0, fontSize: '0.95rem', fontWeight: 'bold', color: '#92400e', lineHeight: '1.5' }}>
+                                        ⚠️ {messageContent.notice}
+                                    </p>
+                                </div>
+                            )}
                             <button
                                 onClick={() => setShowMessageModal(false)}
                                 style={{
