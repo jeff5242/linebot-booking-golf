@@ -40,7 +40,16 @@ function pastBookingError({ date, time, now = new Date() }) {
   return null;
 }
 
+/**
+ * 用一筆既有預約自己的日期與時間做同樣的檢查（併入別人的組時使用）。
+ * @param {{date:string,time:string}|null} booking
+ * @returns {string|null}
+ */
+function bookingSlotError(booking, now = new Date()) {
+  return pastBookingError({ date: booking?.date, time: booking?.time, now });
+}
+
 module.exports = {
-  pastBookingError, taiwanNow, MIN_LEAD_MINUTES,
+  pastBookingError, bookingSlotError, taiwanNow, MIN_LEAD_MINUTES,
   PAST_DATE_ERROR, PAST_TIME_ERROR, TOO_SOON_ERROR, BAD_FORMAT_ERROR,
 };
