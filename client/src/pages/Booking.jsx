@@ -673,6 +673,8 @@ export function Booking() {
 
                         // 今天只能預約一小時後的時段
                         const isTooSoon = isToday && slot <= oneHourLater;
+                        // 過去日期的時段一律不能預約（後端也會擋）
+                        const isPastSlot = !isToday && slot < now;
 
                         let isTooLateFor18Holes = false;
                         if (selectedHoles === 18) {
@@ -684,7 +686,7 @@ export function Booking() {
                         }
 
                         const isBooked = !isAvailable;
-                        const isDisabled = isBooked || isTooLateFor18Holes || isTooSoon;
+                        const isDisabled = isBooked || isTooLateFor18Holes || isTooSoon || isPastSlot;
 
                         // Peak A: 橘色系, Peak B: 深棕色系
                         const colors = peakType === 'peak_b'

@@ -46,6 +46,7 @@ const OtpService = require('./services/OtpService');
 const RichMenuService = require('./services/RichMenuService');
 const { sendPushMessage, broadcastLineMessage, multicastLineMessages } = require('./services/LineNotification');
 const VoucherOps = require('./services/VoucherOps');
+const { pastBookingError } = require('./services/BookingTimeGuard');
 const { rateLimit } = require('express-rate-limit');
 
 // 轉贈端點限流：每位會員每小時最多 10 次（以 lineUserId 為 key，避開 Render proxy 共用 IP 問題）
@@ -668,11 +669,10 @@ app.post('/api/bookings', async (req, res) => {
       }
     }
 
-    // Validate date is not in the past
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (new Date(date) < today) {
-      return res.status(400).json({ error: '不可預約過去的日期' });
+    // 擋下過去的日期與今天已過的時段（用台灣時間判斷）
+    const pastError = pastBookingError({ date, time });
+    if (pastError) {
+      return res.status(400).json({ error: pastError });
     }
 
     // Check if date is closed (operational calendar)
