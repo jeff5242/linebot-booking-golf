@@ -46,7 +46,7 @@ const OtpService = require('./services/OtpService');
 const RichMenuService = require('./services/RichMenuService');
 const { sendPushMessage, broadcastLineMessage, multicastLineMessages } = require('./services/LineNotification');
 const VoucherOps = require('./services/VoucherOps');
-const { pastBookingError } = require('./services/BookingTimeGuard');
+const { pastBookingError, bookingSlotError } = require('./services/BookingTimeGuard');
 const { rateLimit } = require('express-rate-limit');
 
 // 轉贈端點限流：每位會員每小時最多 10 次（以 lineUserId 為 key，避開 Render proxy 共用 IP 問題）
@@ -954,9 +954,12 @@ app.post('/api/bookings/join-group', async (req, res) => {
     if (!users || users.length === 0) return res.status(404).json({ error: '找不到使用者資料，請先完成註冊' });
 
     const config = await GroupMatching.getConfig();
-    const { data: target } = await supabase.from('bookings').select('id, date, status').eq('id', target_booking_id).maybeSingle();
+    const { data: target } = await supabase.from('bookings').select('id, date, time, status').eq('id', target_booking_id).maybeSingle();
     if (!target) return res.status(404).json({ error: '找不到目標組' });
     if (!GroupMatching.isActiveOn(target.date, config)) return res.status(400).json({ error: '該日未開放自動併組' });
+    // 目標組的時段已過或在一小時內：不能併入（和新預約同一套規則）
+    const slotError = bookingSlotError(target);
+    if (slotError) return res.status(400).json({ error: slotError });
 
     // 帶散客手機進 players_info，供「我的預約」查找
     const joiners = players_info.map(p => ({ name: String(p.name).trim(), phone: p.phone || clean }));

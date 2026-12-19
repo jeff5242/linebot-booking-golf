@@ -10,6 +10,7 @@
  */
 
 const { createClient } = require('@supabase/supabase-js');
+const { pastBookingError } = require('./BookingTimeGuard');
 
 // 延遲初始化：讓純函式（isActiveOn/peakType/normalizeConfig）可在無 env 下被單元測試 require。
 let _supabase = null;
@@ -156,6 +157,17 @@ function rankMergeable(bookings, reqTime, peakA, peakB, maxPerGroup, excludeBook
 }
 
 /**
+ * 只留下時間上還能併入的組：排除過去日期、今天已過、今天一小時內的組
+ * （和新預約同一套規則，見 BookingTimeGuard）。不改動傳入的陣列。
+ * @param {Array<{time:string}>} bookings 同一天的預約
+ * @param {string} date YYYY-MM-DD
+ * @param {Date} [now]
+ */
+function filterJoinableByTime(bookings, date, now = new Date()) {
+  return (bookings || []).filter(b => b && pastBookingError({ date, time: b.time, now }) === null);
+}
+
+/**
  * 查當天可併組候選（DB）。功能未啟用時一律回空陣列（零影響）。
  * @param {{date,time,excludeUserId,config,bookingSettings,playersCount}} args
  *   config: normalizeConfig 後設定；bookingSettings: 含 peak_a/peak_b 的預約設定
@@ -182,7 +194,9 @@ async function findMergeableGroups({ date, time, excludeUserId, config, bookingS
 
   const peakA = bookingSettings?.peak_a;
   const peakB = bookingSettings?.peak_b;
-  const groups = rankMergeable(bookings, time, peakA, peakB, cfg.maxPerGroup, exclude, playersCount);
+  // 已過或一小時內的組不列入（否則強制併組日會把客人導向已經出發的組）
+  const joinable = filterJoinableByTime(bookings, date);
+  const groups = rankMergeable(joinable, time, peakA, peakB, cfg.maxPerGroup, exclude, playersCount);
   return { active: true, groups };
 }
 
@@ -243,6 +257,7 @@ module.exports = {
   peakType,
   normalizeSeatsNeeded,
   rankMergeable,
+  filterJoinableByTime,
   findMergeableGroups,
   joinGroup,
 };
