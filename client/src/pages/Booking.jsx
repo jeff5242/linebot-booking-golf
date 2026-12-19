@@ -51,6 +51,8 @@ export function Booking() {
 
     // 散客自動併組：候選組別選擇（null=不顯示）。{ groups:[], force:bool }
     const [mergeChoice, setMergeChoice] = useState(null);
+    // 未滿 4 人的併組同意視窗
+    const [showMergeConsent, setShowMergeConsent] = useState(false);
 
     // Load Main User Info and Settings
     useEffect(() => {
@@ -215,6 +217,21 @@ export function Booking() {
                 return;
             }
         }
+
+        // 未滿 4 人：先跳出確認視窗，客人按「我同意併組」才繼續送出
+        if (playersCount < FULL_GROUP_SIZE) {
+            setShowMergeConsent(true);
+            setLoading(false);
+            return;
+        }
+
+        await submitBooking();
+    };
+
+    // 驗證與併組同意都通過後，才真正送出（查可併組別 → 建立預約）
+    const submitBooking = async () => {
+        setShowMergeConsent(false);
+        setLoading(true);
 
         // 散客自動併組：1~2 人送出前，先問後端當天有無可併的未滿組（功能未啟用→active:false，直接照舊）
         try {
@@ -1150,6 +1167,35 @@ export function Booking() {
                             <button onClick={() => { setMergeChoice(null); setLoading(false); }} disabled={loading}
                                 style={{ flex: mergeChoice.force ? 1 : 'unset', background: '#fff', color: '#6b7280', border: '1px solid #d8e0dc', borderRadius: '8px', padding: '10px 16px', cursor: 'pointer' }}>
                                 取消
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* 未滿 4 人：送出前的併組同意視窗 */}
+            {showMergeConsent && (
+                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1900, padding: '16px' }}>
+                    <div role="dialog" aria-modal="true" aria-labelledby="merge-consent-title"
+                        style={{ backgroundColor: 'white', borderRadius: '14px', padding: '24px 20px', width: '100%', maxWidth: '380px', textAlign: 'center' }}>
+                        <div style={{ fontSize: '2.4rem', marginBottom: '6px' }}>⚠️</div>
+                        <h2 id="merge-consent-title" style={{ fontSize: '1.25rem', fontWeight: 'bold', margin: '0 0 12px', color: '#92400e' }}>
+                            本組未滿 4 人
+                        </h2>
+                        <p style={{ margin: '0 0 8px', fontSize: '1rem', color: '#374151', lineHeight: '1.6' }}>
+                            您預約的人數是 <strong>{playersCount} 位</strong>。
+                        </p>
+                        <p style={{ margin: '0 0 20px', padding: '12px', fontSize: '0.95rem', color: '#92400e', lineHeight: '1.6', backgroundColor: '#fef3c7', border: '1px solid #fbbf24', borderRadius: '8px', textAlign: 'left' }}>
+                            未滿 4 人之組別，球場將視當日情況安排與其他球友併組。
+                        </p>
+                        <div style={{ display: 'flex', gap: '10px' }}>
+                            <button type="button" onClick={() => setShowMergeConsent(false)}
+                                style={{ flex: 1, background: '#fff', color: '#374151', border: '1px solid #d1d5db', borderRadius: '8px', padding: '12px', fontSize: '1rem', cursor: 'pointer' }}>
+                                返回修改
+                            </button>
+                            <button type="button" onClick={submitBooking} disabled={loading}
+                                style={{ flex: 1.4, background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '12px', fontSize: '1rem', fontWeight: 'bold', cursor: 'pointer' }}>
+                                我同意併組
                             </button>
                         </div>
                     </div>
