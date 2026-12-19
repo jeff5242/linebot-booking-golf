@@ -669,7 +669,7 @@ app.post('/api/bookings', async (req, res) => {
       }
     }
 
-    // 擋下過去的日期與今天已過的時段（用台灣時間判斷）
+    // 擋下過去的日期、今天已過的時段、今天一小時內的時段（用台灣時間判斷）
     const pastError = pastBookingError({ date, time });
     if (pastError) {
       return res.status(400).json({ error: pastError });

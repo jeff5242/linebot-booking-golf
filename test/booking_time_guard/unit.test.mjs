@@ -33,8 +33,28 @@ t('今天剛好現在這一分鐘的時段被擋下', () => {
   assert.equal(G.pastBookingError({ date: '2026-12-19', time: '15:00', now: afternoon }), G.PAST_TIME_ERROR);
 });
 
-t('今天還沒到的時段可以預約', () => {
-  assert.equal(G.pastBookingError({ date: '2026-12-19', time: '15:10:00', now: afternoon }), null);
+t('今天一小時內的時段被擋下（還沒過，但太接近）', () => {
+  assert.equal(G.pastBookingError({ date: '2026-12-19', time: '15:10:00', now: afternoon }), G.TOO_SOON_ERROR);
+  assert.equal(G.pastBookingError({ date: '2026-12-19', time: '15:50:00', now: afternoon }), G.TOO_SOON_ERROR);
+});
+
+t('今天剛好一小時後的時段被擋下（和前端一致：必須超過一小時）', () => {
+  assert.equal(G.pastBookingError({ date: '2026-12-19', time: '16:00:00', now: afternoon }), G.TOO_SOON_ERROR);
+});
+
+t('今天超過一小時後的時段可以預約', () => {
+  assert.equal(G.pastBookingError({ date: '2026-12-19', time: '16:01:00', now: afternoon }), null);
+  assert.equal(G.pastBookingError({ date: '2026-12-19', time: '16:10:00', now: afternoon }), null);
+});
+
+t('台灣時間 23:30：今天剩下的時段都被擋下，明天的時段不受一小時規則影響', () => {
+  const lateNight = new Date('2026-12-19T15:30:00Z'); // 台灣 23:30
+  assert.equal(G.pastBookingError({ date: '2026-12-19', time: '23:50:00', now: lateNight }), G.TOO_SOON_ERROR);
+  assert.equal(G.pastBookingError({ date: '2026-12-20', time: '00:10:00', now: lateNight }), null);
+});
+
+t('最短提前時間是 60 分鐘', () => {
+  assert.equal(G.MIN_LEAD_MINUTES, 60);
 });
 
 t('未來的日期可以預約，不看時段', () => {

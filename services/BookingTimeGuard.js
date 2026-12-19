@@ -1,14 +1,17 @@
 /**
- * 預約時間檢查：擋下過去的日期，以及今天已經過去的時段。
+ * 預約時間檢查：擋下過去的日期、今天已經過去的時段，以及今天一小時內的時段。
  * 一律用台灣時間（UTC+8）判斷。伺服器跑在 UTC，直接用伺服器的「今天」
  * 會在台灣時間 00:00~08:00 之間把昨天當成今天。
  */
 const TAIWAN_OFFSET_MS = 8 * 60 * 60 * 1000;
+// 今天的時段必須超過這個分鐘數之後才能預約（和前端 Booking.jsx 的 isTooSoon 一致）
+const MIN_LEAD_MINUTES = 60;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/;
 
 const PAST_DATE_ERROR = '不可預約過去的日期';
 const PAST_TIME_ERROR = '此時段已過，請選擇其他時段';
+const TOO_SOON_ERROR = '今天只能預約一小時後的時段，請選擇其他時段';
 const BAD_FORMAT_ERROR = '日期或時間格式不正確';
 
 /** 台灣時間的今天日期（YYYY-MM-DD）與現在是當天第幾分鐘 */
@@ -32,7 +35,12 @@ function pastBookingError({ date, time, now = new Date() }) {
   if (dateStr > today.date) return null;
 
   const slotMinutes = Number(timeMatch[1]) * 60 + Number(timeMatch[2]);
-  return slotMinutes <= today.minutes ? PAST_TIME_ERROR : null;
+  if (slotMinutes <= today.minutes) return PAST_TIME_ERROR;
+  if (slotMinutes <= today.minutes + MIN_LEAD_MINUTES) return TOO_SOON_ERROR;
+  return null;
 }
 
-module.exports = { pastBookingError, taiwanNow, PAST_DATE_ERROR, PAST_TIME_ERROR, BAD_FORMAT_ERROR };
+module.exports = {
+  pastBookingError, taiwanNow, MIN_LEAD_MINUTES,
+  PAST_DATE_ERROR, PAST_TIME_ERROR, TOO_SOON_ERROR, BAD_FORMAT_ERROR,
+};
