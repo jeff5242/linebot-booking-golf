@@ -1,5 +1,5 @@
 import React, { useRef, useEffect } from 'react';
-import { format, addDays, startOfToday, isSameDay } from 'date-fns';
+import { format, addDays, startOfToday, isSameDay, isBefore } from 'date-fns';
 import { zhTW } from 'date-fns/locale';
 
 export function Calendar({ selectedDate, onSelectDate }) {
@@ -85,11 +85,16 @@ export function Calendar({ selectedDate, onSelectDate }) {
             >
                 {days.map(date => {
                     const isSelected = isSameDay(date, selectedDate);
+                    // 過去的日期不能預約：顯示成灰色、不能點
+                    const isPast = isBefore(date, today) && !isSameDay(date, today);
                     return (
                         <button
                             key={date.toISOString()}
                             onClick={() => onSelectDate(date)}
+                            disabled={isPast}
+                            aria-disabled={isPast}
                             style={{
+                                opacity: isPast ? 0.4 : 1,
                                 minWidth: '60px',
                                 padding: '10px 4px',
                                 borderRadius: '12px',
@@ -99,7 +104,7 @@ export function Calendar({ selectedDate, onSelectDate }) {
                                 display: 'flex',
                                 flexDirection: 'column',
                                 alignItems: 'center',
-                                cursor: 'pointer',
+                                cursor: isPast ? 'not-allowed' : 'pointer',
                                 flexShrink: 0,
                                 boxShadow: isSelected ? '0 4px 6px -1px rgba(46, 125, 50, 0.2)' : 'none',
                                 transition: 'all 0.2s'
